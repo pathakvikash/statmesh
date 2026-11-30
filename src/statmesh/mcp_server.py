@@ -18,6 +18,7 @@ from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
 from statmesh import orrery, service
+from statmesh.query.sqlsafe import SqlRejected, check
 from statmesh.sandbox import PythonResult
 
 # Missing-data rules: docs/PRODUCT.md ("When data is missing, chat should").
@@ -258,15 +259,30 @@ def build_server() -> MCPServer:
     def open_sql(sql: str) -> CallToolResult:
         """A button that opens this SQL query, run, in the StatMesh workbench. Use after run_sql
         when the user wants to open or keep working on the query there. Too long for a link: none."""
+        try:
+            check(sql)
+        except SqlRejected as e:
+            return _text(
+                {
+                    "link": None,
+                    "note": f"Not a single read-only SELECT, so no link: {user_error(e)}",
+                }
+            )
         res = orrery.link("Open this query in StatMesh", "sql", {"sql": sql})
-        return _link_result(res, "SQL is empty or longer than 200 characters, so no link.")
+        return _link_result(
+            res,
+            "No link: the SQL is longer than 200 characters, or links are off (no ORRERY_BASE_URL).",
+        )
 
     @tool
     def open_search(q: str) -> CallToolResult:
         """A button that opens this keyword search in StatMesh. Use after search_series when the
         user wants to browse the results there."""
         res = orrery.link(f"Search StatMesh: {q.strip()}", "search", {"q": q})
-        return _link_result(res, "Query is empty or longer than 200 characters, so no link.")
+        return _link_result(
+            res,
+            "No link: the query is empty, too long (over 200 characters), or links are off (no ORRERY_BASE_URL).",
+        )
 
     @tool
     def list_sources(

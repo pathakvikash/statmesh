@@ -261,9 +261,15 @@ LABEL_MAX = 60
 
 
 def link(label: str, name: str, params: dict[str, str]) -> dict[str, Any] | None:
-    """A `link` result for manifest deepLink `name`, or None when a param is empty or over PARAM_MAX."""
-    if not all(isinstance(v, str) and v.strip() and len(v) <= PARAM_MAX for v in params.values()):
+    """A `link` result for manifest deepLink `name`, or None: no deep links without ORRERY_BASE_URL,
+    and no link for a param that is empty, "." or "..", or over PARAM_MAX UTF-16 units (the host's measure)."""
+    if not _env("ORRERY_BASE_URL"):
         return None
+    for v in params.values():
+        if not isinstance(v, str) or not v.strip() or v in (".", ".."):
+            return None
+        if len(v.encode("utf-16-le")) // 2 > PARAM_MAX:
+            return None
     return {"orrery": 1, "type": "link", "label": label[:LABEL_MAX], "link": name, "params": params}
 
 

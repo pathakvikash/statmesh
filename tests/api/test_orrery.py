@@ -191,13 +191,37 @@ def test_open_sql_and_open_search_return_link_results(monkeypatch):
         assert "{" + arg + "}" in links[key]  # params match the template placeholders exactly
 
 
-def test_open_sql_omits_the_link_when_too_long_or_empty():
+def test_open_sql_and_open_search_omit_the_link_when_too_long_or_empty(monkeypatch):
+    monkeypatch.setenv("ORRERY_BASE_URL", "https://x.test")
     for name, arg in (("open_sql", "sql"), ("open_search", "q")):
         for v in ("x" * 201, "  "):
             r = call(name, **{arg: v})
             assert not r.is_error and r.structured_content is None
             assert json.loads(r.content[0].text)["link"] is None
-        assert call(name, **{arg: "y" * 200}).structured_content["params"] == {arg: "y" * 200}
+    ok = "SELECT " + "1" * 190  # 197 chars, a valid SELECT
+    assert call("open_sql", sql=ok).structured_content["params"] == {"sql": ok}
+    assert call("open_search", q="y" * 200).structured_content["params"] == {"q": "y" * 200}
+
+
+def test_open_sql_runs_sqlsafe_first(monkeypatch):
+    monkeypatch.setenv("ORRERY_BASE_URL", "https://x.test")
+    for bad in ("DROP TABLE series", "SELECT 1; SELECT 2", "just words"):
+        r = call("open_sql", sql=bad)
+        assert not r.is_error and r.structured_content is None
+        assert json.loads(r.content[0].text)["link"] is None
+
+
+def test_link_needs_base_url_and_measures_like_the_host(monkeypatch):
+    monkeypatch.delenv("ORRERY_BASE_URL", raising=False)
+    assert orrery.link("l", "search", {"q": "gdp"}) is None  # no deepLinks in the manifest
+    monkeypatch.setenv("ORRERY_BASE_URL", "https://x.test")
+    assert orrery.link("l", "search", {"q": "gdp"})["params"] == {"q": "gdp"}
+    for v in (".", ".."):
+        assert orrery.link("l", "search", {"q": v}) is None
+    assert orrery.link("l", "search", {"q": "..."}) is not None
+    assert orrery.link("l", "search", {"q": "a" * 200}) is not None
+    assert orrery.link("l", "search", {"q": "😀" * 100}) is not None  # 200 UTF-16 units
+    assert orrery.link("l", "search", {"q": "😀" * 101}) is None  # 101 code points, 202 units
 
 
 def test_run_sql_structured(data):  # noqa: F811
