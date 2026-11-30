@@ -1,4 +1,4 @@
-"""MCP server: seven tools over statmesh.service. stdio via `statmesh mcp`, HTTP at /mcp."""
+"""MCP server: nine tools over statmesh.service. stdio via `statmesh mcp`, HTTP at /mcp."""
 
 from __future__ import annotations
 
@@ -110,6 +110,14 @@ def _text(payload: Any) -> CallToolResult:
     """Text content only: no structuredContent (these shapes are not in Orrery's contract)."""
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload, indent=2, default=str))]
+    )
+
+
+def _link_result(res: dict[str, Any] | None, none_text: str) -> CallToolResult:
+    if res is None:
+        return _text({"link": None, "note": none_text})
+    return CallToolResult(
+        content=[TextContent(type="text", text=f"Link: {res['label']}")], structured_content=res
     )
 
 
@@ -245,6 +253,20 @@ def build_server() -> MCPServer:
         At most 5000 rows (and about 800 KB) are returned; the warning says when rows were cut."""
         d = service.run_sql(sql).model_dump(mode="json")
         return _result(d, orrery.table("SQL result", d["columns"], d["rows"]))
+
+    @tool
+    def open_sql(sql: str) -> CallToolResult:
+        """A button that opens this SQL query, run, in the StatMesh workbench. Use after run_sql
+        when the user wants to open or keep working on the query there. Too long for a link: none."""
+        res = orrery.link("Open this query in StatMesh", "sql", {"sql": sql})
+        return _link_result(res, "SQL is empty or longer than 200 characters, so no link.")
+
+    @tool
+    def open_search(q: str) -> CallToolResult:
+        """A button that opens this keyword search in StatMesh. Use after search_series when the
+        user wants to browse the results there."""
+        res = orrery.link(f"Search StatMesh: {q.strip()}", "search", {"q": q})
+        return _link_result(res, "Query is empty or longer than 200 characters, so no link.")
 
     @tool
     def list_sources(

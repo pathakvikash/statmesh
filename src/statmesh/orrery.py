@@ -256,6 +256,17 @@ def table(title: str, columns: list[str], rows: list[list[Any]]) -> dict[str, An
     return {"orrery": 1, "type": "table", "title": title, "columns": columns, "rows": rows}
 
 
+PARAM_MAX = 200  # Orrery refuses link params longer than this; the link is dropped, never truncated
+LABEL_MAX = 60
+
+
+def link(label: str, name: str, params: dict[str, str]) -> dict[str, Any] | None:
+    """A `link` result for manifest deepLink `name`, or None when a param is empty or over PARAM_MAX."""
+    if not all(isinstance(v, str) and v.strip() and len(v) <= PARAM_MAX for v in params.values()):
+        return None
+    return {"orrery": 1, "type": "link", "label": label[:LABEL_MAX], "link": name, "params": params}
+
+
 def refresh(tool: str, args: dict[str, Any], every_ms: int = 60_000) -> dict[str, Any]:
     """`refresh` field: Orrery re-calls `tool` with `args` every `every_ms` ms (2000..60000)."""
     return {"tool": tool, "args": args, "everyMs": every_ms}

@@ -178,6 +178,28 @@ def test_tools_are_read_only():
     assert tools and all(t.annotations and t.annotations.read_only_hint for t in tools)
 
 
+def test_open_sql_and_open_search_return_link_results(monkeypatch):
+    monkeypatch.setenv("ORRERY_BASE_URL", "https://x.test")
+    links = orrery.manifest("https://x.test")["deepLinks"]
+    for name, arg, key, value in (
+        ("open_sql", "sql", "sql", "SELECT 1 AS x"),
+        ("open_search", "q", "search", "unemployment"),
+    ):
+        s = call(name, **{arg: value}).structured_content
+        assert s["orrery"] == 1 and s["type"] == "link" and s["link"] == key
+        assert s["params"] == {arg: value} and 0 < len(s["label"]) <= 60
+        assert "{" + arg + "}" in links[key]  # params match the template placeholders exactly
+
+
+def test_open_sql_omits_the_link_when_too_long_or_empty():
+    for name, arg in (("open_sql", "sql"), ("open_search", "q")):
+        for v in ("x" * 201, "  "):
+            r = call(name, **{arg: v})
+            assert not r.is_error and r.structured_content is None
+            assert json.loads(r.content[0].text)["link"] is None
+        assert call(name, **{arg: "y" * 200}).structured_content["params"] == {arg: "y" * 200}
+
+
 def test_run_sql_structured(data):  # noqa: F811
     r = call("run_sql", sql="SELECT 1 AS x")
     s = r.structured_content
