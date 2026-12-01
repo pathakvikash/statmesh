@@ -1434,6 +1434,7 @@ version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "croniter" },
+    { name = "cryptography" },
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -1463,6 +1464,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "croniter" },
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "httpx" },

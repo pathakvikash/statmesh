@@ -1,7 +1,7 @@
 """Orrery app support: service-token auth for /mcp, the app manifest, structuredContent helpers.
 
-Contract: Orrery's docs/design/apps-integration.md. Stdlib only. Auth is off (today's public
-behaviour) unless ORRERY_APP_SECRET is set.
+Contract: Orrery's docs/design/apps-integration.md. Authentication uses legacy HS256 when
+ORRERY_APP_SECRET is set, and Orrery's published ES256 JWKS otherwise.
 """
 
 from __future__ import annotations
@@ -18,8 +18,16 @@ import threading
 import time
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 SKEW_S = 30
+JWKS_CACHE_S = 600
+JWKS_UNKNOWN_KID_REFRESH_S = 60
 ROW_CAP = 5000  # rows/points in structuredContent and text; the warning says when cut
 BYTE_BUDGET = 800_000  # JSON bytes of structuredContent; Orrery refuses larger results
 RATE_PER_MIN = 60  # default tool calls per user per minute; env ORRERY_RATE_LIMIT_PER_MIN overrides, <=0 turns it off
@@ -36,6 +44,9 @@ class AuthError(Exception):
 # N x the limit, and a restart forgets it). A shared store (Redis) is the upgrade path.
 _calls: dict[str, collections.deque[float]] = {}
 _calls_lock = threading.Lock()
+_jwks_cache: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
+_jwks_unknown_refresh: dict[str, float] = {}
+_jwks_lock = threading.Lock()
 
 
 def rate_limit_per_min() -> int:
@@ -68,8 +79,8 @@ def _env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name) or default
 
 
-def auth_enabled() -> bool:
-    return bool(_env("ORRERY_APP_SECRET"))
+def auth_mode() -> str:
+    return "orrery-jwt" if _env("ORRERY_APP_SECRET") else "orrery-jwks"
 
 
 def _b64(s: str) -> bytes:
@@ -77,10 +88,10 @@ def _b64(s: str) -> bytes:
 
 
 def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
-    """Verify an Orrery HS256 token; return its claims or raise AuthError."""
+    """Verify an Orrery service token using the configured auth mode."""
     secret = _env("ORRERY_APP_SECRET")
     if not secret:
-        raise AuthError("auth not configured")
+        return _verify_jwks_jwt(token, now=now)
     try:
         h, p, s = token.split(".")
         header, claims, sig = json.loads(_b64(h)), json.loads(_b64(p)), _b64(s)
@@ -112,14 +123,138 @@ def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
     return claims
 
 
+def _orrery_origin() -> str:
+    configured = _env("ORRERY_URL", "https://dev-chat-beta.vercel.app")
+    try:
+        parts = urlsplit(configured)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError as e:
+        raise AuthError("bad ORRERY_URL") from e
+    if (
+        parts.scheme.lower() not in ("http", "https")
+        or not hostname
+        or parts.username
+        or parts.password
+    ):
+        raise AuthError("bad ORRERY_URL")
+    scheme = parts.scheme.lower()
+    hostname = f"[{hostname.lower()}]" if ":" in hostname else hostname.lower()
+    if (
+        port is not None
+        and not (scheme == "https" and port == 443)
+        and not (scheme == "http" and port == 80)
+    ):
+        hostname = f"{hostname}:{port}"
+    return f"{scheme}://{hostname}"
+
+
+def _jwks_url() -> str:
+    configured_url = (_env("ORRERY_URL", "https://dev-chat-beta.vercel.app") or "").rstrip("/")
+    return _env("ORRERY_JWKS_URL") or f"{configured_url}/.well-known/jwks.json"
+
+
+def _fetch_jwks(url: str) -> dict[str, Any]:
+    with urlopen(url, timeout=5) as response:
+        result = json.loads(response.read())
+    if not isinstance(result, dict) or not isinstance(result.get("keys"), list):
+        raise AuthError("invalid JWKS")
+    return result
+
+
+def _jwks_key(url: str, kid: str) -> dict[str, Any]:
+    now = time.monotonic()
+    with _jwks_lock:
+        cached = _jwks_cache.get(url)
+        if cached and cached[0] > now:
+            found = cached[1].get(kid)
+            if found:
+                return found
+            last_refresh = _jwks_unknown_refresh.get(url)
+            if last_refresh is not None and now - last_refresh < JWKS_UNKNOWN_KID_REFRESH_S:
+                raise AuthError("unknown kid")
+            _jwks_unknown_refresh[url] = now
+
+        try:
+            document = _fetch_jwks(url)
+        except AuthError:
+            raise
+        except Exception as e:
+            raise AuthError("unable to fetch JWKS") from e
+
+        keys = {
+            entry["kid"]: entry
+            for entry in document["keys"]
+            if isinstance(entry, dict) and isinstance(entry.get("kid"), str)
+        }
+        _jwks_cache[url] = (time.monotonic() + JWKS_CACHE_S, keys)
+        found = keys.get(kid)
+        if not found:
+            _jwks_unknown_refresh[url] = time.monotonic()
+            raise AuthError("unknown kid")
+        return found
+
+
+def _verify_jwks_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
+    try:
+        h, p, s = token.split(".")
+        header, claims, signature = json.loads(_b64(h)), json.loads(_b64(p)), _b64(s)
+    except Exception as e:
+        raise AuthError("malformed token") from e
+    if not isinstance(header, dict) or header.get("alg") != "ES256":
+        raise AuthError("alg must be ES256")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise AuthError("missing kid")
+    if not isinstance(claims, dict):
+        raise AuthError("bad claims")
+
+    jwk = _jwks_key(_jwks_url(), kid)
+    if jwk.get("kty") != "EC" or jwk.get("crv") != "P-256" or "d" in jwk:
+        raise AuthError("invalid signing key")
+    try:
+        x, y = _b64(jwk["x"]), _b64(jwk["y"])
+        if len(x) != 32 or len(y) != 32 or len(signature) != 64:
+            raise ValueError("invalid ES256 key or signature size")
+        public_key = ec.EllipticCurvePublicNumbers(
+            int.from_bytes(x, "big"), int.from_bytes(y, "big"), ec.SECP256R1()
+        ).public_key()
+        der_signature = utils.encode_dss_signature(
+            int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")
+        )
+        public_key.verify(der_signature, f"{h}.{p}".encode(), ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, KeyError, TypeError, ValueError) as e:
+        raise AuthError("bad signature") from e
+
+    t = time.time() if now is None else now
+    if claims.get("iss") != _orrery_origin():
+        raise AuthError("bad iss")
+    aud = claims.get("aud")
+    want_aud = _env("ORRERY_APP_ID", "statmesh")
+    if want_aud != aud and not (isinstance(aud, list) and want_aud in aud):
+        raise AuthError("bad aud")
+    exp, iat = claims.get("exp"), claims.get("iat")
+    if not isinstance(exp, (int, float)) or exp + SKEW_S < t:
+        raise AuthError("expired")
+    if not isinstance(iat, (int, float)) or iat - SKEW_S > t:
+        raise AuthError("iat in the future")
+    if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+        raise AuthError("missing sub")
+    if not isinstance(claims.get("jti"), str) or not claims["jti"]:
+        raise AuthError("missing jti")
+    if "purpose" in claims:
+        raise AuthError("not a service token")
+    return claims
+
+
 class OrreryAuth:
-    """ASGI wrapper for the MCP app: guards /mcp when ORRERY_APP_SECRET is set and logs each call."""
+    """ASGI wrapper for the MCP app: guards /mcp and logs each call."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/mcp") or not auth_enabled():
+        if scope["type"] != "http" or not scope["path"].startswith("/mcp"):
             return await self.app(scope, receive, send)
         auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
         try:
@@ -208,8 +343,8 @@ def manifest(request_origin: str) -> dict[str, Any]:
     """The /.well-known/orrery-app.json body. ORRERY_BASE_URL pins the one public origin
     (e.g. the Vercel web app that rewrites /mcp and this file to the API); without it the
     request origin is used and only API-side fields are advertised (no icon, sso or deep links:
-    the web app serves those). `sso` needs ORRERY_BASE_URL here AND ORRERY_APP_SECRET on the web app,
-    which verifies the handoff token at /sso."""
+    the web app serves those). `/sso` handoffs are verified by the web app using the configured
+    Orrery auth mode."""
     pinned = _env("ORRERY_BASE_URL")
     base = (pinned or request_origin).rstrip("/")
     m: dict[str, Any] = {
@@ -221,7 +356,7 @@ def manifest(request_origin: str) -> dict[str, Any]:
         "description": "Open statistics: search series, read observations, run read-only SQL, with citations.",
         "goodFor": "Public statistics (economy, health, labour, prices, trade) as tables and time series.",
         "mcp": {"url": f"{base}/mcp"},
-        "auth": "orrery-jwt" if auth_enabled() else "none",
+        "auth": auth_mode(),
         "capabilities": ["table", "timeseries", "link"],
         "permission": "read",
     }

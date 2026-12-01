@@ -1,5 +1,5 @@
-import { SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ssoTarget, verifyHandoff } from "./orrery-sso";
 
 const secret = "test-secret-not-real";
@@ -39,7 +39,47 @@ describe("verifyHandoff", () => {
     const t = `${b({ alg: "none" })}.${b({ purpose: "sso", iss: "orrery", aud: "statmesh", iat: now, exp: now + 60, jti: "z" })}.`;
     expect(await verifyHandoff(t, env)).toBe(false);
   });
+
+  it("accepts a JWKS-signed SSO handoff without a shared secret once", async () => {
+    const origin = "https://dev-chat-beta.vercel.app";
+    const jwksUrl = `https://keys.example.test/${crypto.randomUUID()}`;
+    const { publicKey, privateKey } = await generateKeyPair("ES256");
+    const jwk = { ...(await exportJWK(publicKey)), kid: "fresh-test-key", alg: "ES256" };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ keys: [jwk] })));
+    const now = Math.floor(Date.now() / 1000);
+    const signed = await new SignJWT({ purpose: "sso" })
+      .setProtectedHeader({ alg: "ES256", kid: "fresh-test-key" })
+      .setIssuer(origin)
+      .setAudience("statmesh")
+      .setIssuedAt(now)
+      .setExpirationTime(now + 60)
+      .setJti(crypto.randomUUID())
+      .sign(privateKey);
+    const jwksEnv = { ORRERY_URL: origin, ORRERY_JWKS_URL: jwksUrl };
+    expect(await verifyHandoff(signed, jwksEnv)).toBe(true);
+    expect(await verifyHandoff(signed, jwksEnv)).toBe(false);
+  });
+
+  it("rejects a JWKS handoff with the wrong purpose", async () => {
+    const origin = "https://dev-chat-beta.vercel.app";
+    const jwksUrl = `https://keys.example.test/${crypto.randomUUID()}`;
+    const { publicKey, privateKey } = await generateKeyPair("ES256");
+    const jwk = { ...(await exportJWK(publicKey)), kid: "fresh-test-key", alg: "ES256" };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ keys: [jwk] })));
+    const now = Math.floor(Date.now() / 1000);
+    const signed = await new SignJWT({ purpose: "other" })
+      .setProtectedHeader({ alg: "ES256", kid: "fresh-test-key" })
+      .setIssuer(origin)
+      .setAudience("statmesh")
+      .setIssuedAt(now)
+      .setExpirationTime(now + 60)
+      .setJti(crypto.randomUUID())
+      .sign(privateKey);
+    expect(await verifyHandoff(signed, { ORRERY_URL: origin, ORRERY_JWKS_URL: jwksUrl })).toBe(false);
+  });
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("ssoTarget", () => {
   it.each(["//evil.com", "https://evil.com", "/\\evil.com", null])("rejects %s", (v) => expect(ssoTarget(v)).toBe("/"));

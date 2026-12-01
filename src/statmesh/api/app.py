@@ -360,7 +360,7 @@ def create_app() -> FastAPI:
 
     app.mount(
         "/", orrery.OrreryAuth(mcp_app)
-    )  # /mcp needs a token only when ORRERY_APP_SECRET is set
+    )  # /mcp requires an Orrery bearer token in either auth mode
     _openapi = app.openapi  # the spec is built lazily; patch its result, routers included
 
     def openapi() -> dict:
