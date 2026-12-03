@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
+import anyio
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
@@ -45,7 +46,7 @@ class AuthError(Exception):
 _calls: dict[str, collections.deque[float]] = {}
 _calls_lock = threading.Lock()
 _jwks_cache: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
-_jwks_unknown_refresh: dict[str, float] = {}
+_jwks_last_attempt: dict[str, float] = {}
 _jwks_lock = threading.Lock()
 
 
@@ -80,6 +81,8 @@ def _env(name: str, default: str | None = None) -> str | None:
 
 
 def auth_mode() -> str:
+    if _env("STATMESH_MCP_PUBLIC", "0") == "1" and not _env("ORRERY_APP_SECRET"):
+        return "none"
     return "orrery-jwt" if _env("ORRERY_APP_SECRET") else "orrery-jwks"
 
 
@@ -136,6 +139,7 @@ def _orrery_origin() -> str:
         or not hostname
         or parts.username
         or parts.password
+        or (parts.scheme.lower() == "http" and hostname.lower() not in ("localhost", "127.0.0.1"))
     ):
         raise AuthError("bad ORRERY_URL")
     scheme = parts.scheme.lower()
@@ -150,8 +154,27 @@ def _orrery_origin() -> str:
 
 
 def _jwks_url() -> str:
-    configured_url = (_env("ORRERY_URL", "https://dev-chat-beta.vercel.app") or "").rstrip("/")
-    return _env("ORRERY_JWKS_URL") or f"{configured_url}/.well-known/jwks.json"
+    configured = _env("ORRERY_JWKS_URL")
+    if configured:
+        try:
+            parts = urlsplit(configured)
+            hostname = parts.hostname
+            _ = parts.port
+        except ValueError as e:
+            raise AuthError("bad ORRERY_JWKS_URL") from e
+        if (
+            parts.scheme.lower() not in ("http", "https")
+            or not hostname
+            or parts.username
+            or parts.password
+            or (
+                parts.scheme.lower() == "http"
+                and hostname.lower() not in ("localhost", "127.0.0.1")
+            )
+        ):
+            raise AuthError("bad ORRERY_JWKS_URL")
+        return configured
+    return f"{_orrery_origin()}/.well-known/jwks.json"
 
 
 def _fetch_jwks(url: str) -> dict[str, Any]:
@@ -170,11 +193,15 @@ def _jwks_key(url: str, kid: str) -> dict[str, Any]:
             found = cached[1].get(kid)
             if found:
                 return found
-            last_refresh = _jwks_unknown_refresh.get(url)
-            if last_refresh is not None and now - last_refresh < JWKS_UNKNOWN_KID_REFRESH_S:
+        last_attempt = _jwks_last_attempt.get(url)
+        if last_attempt is not None and now - last_attempt < JWKS_UNKNOWN_KID_REFRESH_S:
+            if cached and (found := cached[1].get(kid)):
+                return found
+            if cached and cached[0] > now:
                 raise AuthError("unknown kid")
-            _jwks_unknown_refresh[url] = now
+            raise AuthError("JWKS refresh recently attempted")
 
+        _jwks_last_attempt[url] = now
         try:
             document = _fetch_jwks(url)
         except AuthError:
@@ -190,7 +217,6 @@ def _jwks_key(url: str, kid: str) -> dict[str, Any]:
         _jwks_cache[url] = (time.monotonic() + JWKS_CACHE_S, keys)
         found = keys.get(kid)
         if not found:
-            _jwks_unknown_refresh[url] = time.monotonic()
             raise AuthError("unknown kid")
         return found
 
@@ -256,11 +282,13 @@ class OrreryAuth:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not scope["path"].startswith("/mcp"):
             return await self.app(scope, receive, send)
+        if auth_mode() == "none":
+            return await self.app(scope, receive, send)
         auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
         try:
             if not auth[:7].lower() == "bearer ":
                 raise AuthError("missing bearer token")
-            sub = verify_jwt(auth[7:].strip())["sub"]
+            sub = (await anyio.to_thread.run_sync(verify_jwt, auth[7:].strip()))["sub"]
         except AuthError as e:
             body = json.dumps({"error": "unauthorized", "detail": str(e)}).encode()
             await send({"type": "http.response.start", "status": 401, "headers": [
