@@ -48,6 +48,8 @@ _calls_lock = threading.Lock()
 _jwks_cache: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
 _jwks_last_attempt: dict[str, float] = {}
 _jwks_lock = threading.Lock()
+_jwks_condition = threading.Condition(_jwks_lock)
+_jwks_fetching: set[str] = set()
 
 
 def rate_limit_per_min() -> int:
@@ -139,7 +141,10 @@ def _orrery_origin() -> str:
         or not hostname
         or parts.username
         or parts.password
-        or (parts.scheme.lower() == "http" and hostname.lower() not in ("localhost", "127.0.0.1"))
+        or (
+            parts.scheme.lower() == "http"
+            and hostname.lower() not in ("localhost", "127.0.0.1", "::1")
+        )
     ):
         raise AuthError("bad ORRERY_URL")
     scheme = parts.scheme.lower()
@@ -169,7 +174,7 @@ def _jwks_url() -> str:
             or parts.password
             or (
                 parts.scheme.lower() == "http"
-                and hostname.lower() not in ("localhost", "127.0.0.1")
+                and hostname.lower() not in ("localhost", "127.0.0.1", "::1")
             )
         ):
             raise AuthError("bad ORRERY_JWKS_URL")
@@ -186,13 +191,25 @@ def _fetch_jwks(url: str) -> dict[str, Any]:
 
 
 def _jwks_key(url: str, kid: str) -> dict[str, Any]:
-    now = time.monotonic()
-    with _jwks_lock:
+    with _jwks_condition:
+        now = time.monotonic()
         cached = _jwks_cache.get(url)
         if cached and cached[0] > now:
             found = cached[1].get(kid)
             if found:
                 return found
+
+        if url in _jwks_fetching:
+            if cached and (found := cached[1].get(kid)):
+                return found
+            _jwks_condition.wait(timeout=0.1)
+            cached = _jwks_cache.get(url)
+            if cached and (found := cached[1].get(kid)):
+                return found
+            if url in _jwks_fetching:
+                raise AuthError("JWKS refresh in progress")
+
+        now = time.monotonic()
         last_attempt = _jwks_last_attempt.get(url)
         if last_attempt is not None and now - last_attempt < JWKS_UNKNOWN_KID_REFRESH_S:
             if cached and (found := cached[1].get(kid)):
@@ -202,19 +219,30 @@ def _jwks_key(url: str, kid: str) -> dict[str, Any]:
             raise AuthError("JWKS refresh recently attempted")
 
         _jwks_last_attempt[url] = now
-        try:
-            document = _fetch_jwks(url)
-        except AuthError:
-            raise
-        except Exception as e:
-            raise AuthError("unable to fetch JWKS") from e
+        _jwks_fetching.add(url)
 
+    try:
+        document = _fetch_jwks(url)
         keys = {
             entry["kid"]: entry
             for entry in document["keys"]
             if isinstance(entry, dict) and isinstance(entry.get("kid"), str)
         }
+    except Exception as e:
+        with _jwks_condition:
+            _jwks_fetching.discard(url)
+            _jwks_condition.notify_all()
+            cached = _jwks_cache.get(url)
+            if cached and (found := cached[1].get(kid)):
+                return found
+        if isinstance(e, AuthError):
+            raise
+        raise AuthError("unable to fetch JWKS") from e
+
+    with _jwks_condition:
         _jwks_cache[url] = (time.monotonic() + JWKS_CACHE_S, keys)
+        _jwks_fetching.discard(url)
+        _jwks_condition.notify_all()
         found = keys.get(kid)
         if not found:
             raise AuthError("unknown kid")
@@ -283,18 +311,19 @@ class OrreryAuth:
         if scope["type"] != "http" or not scope["path"].startswith("/mcp"):
             return await self.app(scope, receive, send)
         if auth_mode() == "none":
-            return await self.app(scope, receive, send)
-        auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
-        try:
-            if not auth[:7].lower() == "bearer ":
-                raise AuthError("missing bearer token")
-            sub = (await anyio.to_thread.run_sync(verify_jwt, auth[7:].strip()))["sub"]
-        except AuthError as e:
-            body = json.dumps({"error": "unauthorized", "detail": str(e)}).encode()
-            await send({"type": "http.response.start", "status": 401, "headers": [
-                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-                (b"www-authenticate", b"Bearer")]})  # fmt: skip
-            return await send({"type": "http.response.body", "body": body})
+            sub = "public"
+        else:
+            auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+            try:
+                if not auth[:7].lower() == "bearer ":
+                    raise AuthError("missing bearer token")
+                sub = (await anyio.to_thread.run_sync(verify_jwt, auth[7:].strip()))["sub"]
+            except AuthError as e:
+                body = json.dumps({"error": "unauthorized", "detail": str(e)}).encode()
+                await send({"type": "http.response.start", "status": 401, "headers": [
+                    (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                    (b"www-authenticate", b"Bearer")]})  # fmt: skip
+                return await send({"type": "http.response.body", "body": body})
         tool, calls, rid = None, 0, None
         if (
             scope["method"] == "POST"

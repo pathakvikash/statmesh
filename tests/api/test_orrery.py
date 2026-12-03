@@ -225,6 +225,19 @@ def test_failed_jwks_fetch_is_not_retried_within_60_seconds(jwks, monkeypatch):
     assert fetches == 1
 
 
+def test_stale_jwks_key_is_used_when_refresh_fails(jwks, monkeypatch):
+    _, jwk, _ = jwks
+    url = orrery._jwks_url()
+    orrery._jwks_cache[url] = (time.monotonic() - 1, {"test-key": jwk})
+    orrery._jwks_last_attempt.pop(url, None)
+
+    def fail_fetch(url):
+        raise OSError("offline")
+
+    monkeypatch.setattr(orrery, "_fetch_jwks", fail_fetch)
+    assert orrery._jwks_key(url, "test-key") == jwk
+
+
 def test_http_jwks_url_is_rejected(monkeypatch):
     monkeypatch.setenv("ORRERY_JWKS_URL", "http://keys.example.test/jwks.json")
     with pytest.raises(orrery.AuthError, match="bad ORRERY_JWKS_URL"):
@@ -237,6 +250,10 @@ def test_http_orrery_url_is_only_allowed_for_localhost(monkeypatch):
         orrery._orrery_origin()
     monkeypatch.setenv("ORRERY_URL", "http://localhost:3000/path")
     assert orrery._orrery_origin() == "http://localhost:3000"
+    monkeypatch.setenv("ORRERY_URL", "http://[::1]:3000/path")
+    assert orrery._orrery_origin() == "http://[::1]:3000"
+    monkeypatch.setenv("ORRERY_JWKS_URL", "http://[::1]:3000/keys")
+    assert orrery._jwks_url() == "http://[::1]:3000/keys"
 
 
 def test_default_jwks_url_uses_orrery_origin(monkeypatch):
@@ -296,6 +313,27 @@ def test_public_mcp_mode_has_no_auth(tmp_path, monkeypatch):
     with app_client(tmp_path) as c:
         assert post_mcp(c).status_code != 401
         assert c.get("/.well-known/orrery-app.json").json()["auth"] == "none"
+
+
+def test_public_mcp_mode_enforces_body_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.setenv("STATMESH_MCP_PUBLIC", "1")
+    with app_client(tmp_path) as c:
+        response = c.post(
+            "/mcp",
+            content=b"x" * (orrery.MAX_BODY + 1),
+            headers={"accept": "application/json, text/event-stream"},
+        )
+    assert response.status_code == 413
+
+
+def test_public_mcp_mode_audits_call(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.setenv("STATMESH_MCP_PUBLIC", "1")
+    with app_client(tmp_path) as c, caplog.at_level(logging.INFO, logger="statmesh.orrery"):
+        assert post_mcp(c).status_code != 401
+    assert '"event": "orrery_mcp"' in caplog.text
+    assert '"sub": "public"' in caplog.text
 
 
 def test_manifest_shape(secret, tmp_path, monkeypatch):
