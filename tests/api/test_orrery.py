@@ -10,10 +10,13 @@ import hmac
 import json
 import logging
 import sqlite3
+import threading
 import time
 from contextlib import closing
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi.testclient import TestClient
 from mcp import Client
 
@@ -49,6 +52,48 @@ def token(secret=SECRET, alg="HS256", **over):
         else hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
     )
     return f"{head}.{body}.{b64(sig)}"
+
+
+@pytest.fixture
+def jwks(monkeypatch):
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    public = private_key.public_key().public_numbers()
+    jwk = {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": b64(public.x.to_bytes(32, "big")),
+        "y": b64(public.y.to_bytes(32, "big")),
+        "kid": "test-key",
+        "alg": "ES256",
+        "use": "sig",
+    }
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.delenv("STATMESH_MCP_PUBLIC", raising=False)
+    monkeypatch.setenv("ORRERY_URL", "https://dev-chat-beta.vercel.app")
+    monkeypatch.setenv("ORRERY_JWKS_URL", "https://keys.example.test/jwks.json")
+    orrery._jwks_cache.clear()
+    orrery._jwks_last_attempt.clear()
+    monkeypatch.setattr(orrery, "_fetch_jwks", lambda url: {"keys": [jwk]})
+
+    def sign(kid="test-key", **over):
+        now = int(time.time())
+        claims = {
+            "iss": "https://dev-chat-beta.vercel.app",
+            "aud": "statmesh",
+            "sub": "a@example.com",
+            "iat": now,
+            "exp": now + 60,
+            "jti": "test-jti",
+        }
+        claims.update(over)
+        head = b64(json.dumps({"alg": "ES256", "typ": "JWT", "kid": kid}).encode())
+        body = b64(json.dumps(claims).encode())
+        der = private_key.sign(f"{head}.{body}".encode(), ec.ECDSA(hashes.SHA256()))
+        r, s = utils.decode_dss_signature(der)
+        signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        return f"{head}.{body}.{b64(signature)}"
+
+    return private_key, jwk, sign
 
 
 @pytest.fixture
@@ -111,11 +156,184 @@ def test_mcp_requires_token_when_secret_set(secret, tmp_path, caplog):
         assert c.get("/sources").status_code == 200  # REST untouched
 
 
-def test_public_mode_unchanged_without_secret(tmp_path, monkeypatch):
+def test_jwks_mode_requires_and_accepts_token(tmp_path, jwks):
+    _, _, sign = jwks
+    with app_client(tmp_path) as c:
+        assert post_mcp(c).status_code == 401
+        assert post_mcp(c, sign()).status_code != 401
+        assert c.get("/.well-known/orrery-app.json").json()["auth"] == "orrery-jwks"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"aud": "someone-else"},
+        {"iss": "https://evil.example"},
+        {"exp": int(time.time()) - 120},
+        {"iat": int(time.time()) + 120},
+        {"purpose": "sso"},
+    ],
+)
+def test_jwks_rejects_bad_claims(jwks, claims):
+    _, _, sign = jwks
+    with pytest.raises(orrery.AuthError):
+        orrery.verify_jwt(sign(**claims))
+
+
+def test_jwks_rejects_alg_none_and_hs256(jwks):
+    _, _, _ = jwks
+    with pytest.raises(orrery.AuthError, match="alg"):
+        orrery.verify_jwt(token(alg="none"))
+    with pytest.raises(orrery.AuthError, match="alg"):
+        orrery.verify_jwt(token())
+
+
+def test_jwks_rejects_unknown_kid(jwks):
+    _, _, sign = jwks
+    unknown = sign(kid="unknown-key")
+    with pytest.raises(orrery.AuthError, match="unknown kid"):
+        orrery.verify_jwt(unknown)
+
+
+def test_jwks_rejects_private_jwk(jwks, monkeypatch):
+    private_key, jwk, sign = jwks
+    private_numbers = private_key.private_numbers()
+    private_jwk = {**jwk, "d": b64(private_numbers.private_value.to_bytes(32, "big"))}
+    monkeypatch.setattr(orrery, "_fetch_jwks", lambda url: {"keys": [private_jwk]})
+    orrery._jwks_cache.clear()
+    with pytest.raises(orrery.AuthError, match="invalid signing key"):
+        orrery.verify_jwt(sign())
+
+
+def test_jwks_accepts_valid_token(jwks):
+    _, _, sign = jwks
+    assert orrery.verify_jwt(sign())["sub"] == "a@example.com"
+
+
+def test_failed_jwks_fetch_is_not_retried_within_60_seconds(jwks, monkeypatch):
+    fetches = 0
+
+    def fail_fetch(url):
+        nonlocal fetches
+        fetches += 1
+        raise OSError("offline")
+
+    monkeypatch.setattr(orrery, "_fetch_jwks", fail_fetch)
+    for _ in range(2):
+        with pytest.raises(orrery.AuthError):
+            orrery._jwks_key(orrery._jwks_url(), "missing")
+    assert fetches == 1
+
+
+def test_stale_jwks_key_is_used_when_refresh_fails(jwks, monkeypatch):
+    _, jwk, _ = jwks
+    url = orrery._jwks_url()
+    orrery._jwks_cache[url] = (time.monotonic() - 1, {"test-key": jwk})
+    orrery._jwks_last_attempt.pop(url, None)
+
+    def fail_fetch(url):
+        raise OSError("offline")
+
+    monkeypatch.setattr(orrery, "_fetch_jwks", fail_fetch)
+    assert orrery._jwks_key(url, "test-key") == jwk
+
+
+def test_http_jwks_url_is_rejected(monkeypatch):
+    monkeypatch.setenv("ORRERY_JWKS_URL", "http://keys.example.test/jwks.json")
+    with pytest.raises(orrery.AuthError, match="bad ORRERY_JWKS_URL"):
+        orrery._jwks_url()
+
+
+def test_http_orrery_url_is_only_allowed_for_localhost(monkeypatch):
+    monkeypatch.setenv("ORRERY_URL", "http://orrery.example/path")
+    with pytest.raises(orrery.AuthError, match="bad ORRERY_URL"):
+        orrery._orrery_origin()
+    monkeypatch.setenv("ORRERY_URL", "http://localhost:3000/path")
+    assert orrery._orrery_origin() == "http://localhost:3000"
+    monkeypatch.setenv("ORRERY_URL", "http://[::1]:3000/path")
+    assert orrery._orrery_origin() == "http://[::1]:3000"
+    monkeypatch.setenv("ORRERY_JWKS_URL", "http://[::1]:3000/keys")
+    assert orrery._jwks_url() == "http://[::1]:3000/keys"
+
+
+def test_default_jwks_url_uses_orrery_origin(monkeypatch):
+    monkeypatch.setenv("ORRERY_URL", "https://orrery.example/a/path/")
+    monkeypatch.delenv("ORRERY_JWKS_URL", raising=False)
+    assert orrery._jwks_url() == "https://orrery.example/.well-known/jwks.json"
+
+
+def test_mcp_jwt_verification_runs_in_worker_thread(monkeypatch):
     monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.delenv("STATMESH_MCP_PUBLIC", raising=False)
+    event_loop_thread = threading.get_ident()
+    verification_threads = []
+    unrelated_ran = False
+
+    def verify(token):
+        time.sleep(0.05)
+        verification_threads.append(threading.get_ident())
+        return {"sub": "threaded-user"}
+
+    async def app(scope, receive, send):
+        return None
+
+    async def main():
+        nonlocal unrelated_ran
+        auth = orrery.OrreryAuth(app)
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            return None
+
+        scope = {
+            "type": "http",
+            "path": "/mcp",
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer test")],
+        }
+
+        async def unrelated_request():
+            nonlocal unrelated_ran
+            await asyncio.sleep(0)
+            unrelated_ran = True
+
+        await asyncio.gather(auth(scope, receive, send), unrelated_request())
+
+    monkeypatch.setattr(orrery, "verify_jwt", verify)
+    asyncio.run(main())
+    assert unrelated_ran
+    assert verification_threads and verification_threads[0] != event_loop_thread
+
+
+def test_public_mcp_mode_has_no_auth(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.setenv("STATMESH_MCP_PUBLIC", "1")
     with app_client(tmp_path) as c:
         assert post_mcp(c).status_code != 401
         assert c.get("/.well-known/orrery-app.json").json()["auth"] == "none"
+
+
+def test_public_mcp_mode_enforces_body_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.setenv("STATMESH_MCP_PUBLIC", "1")
+    with app_client(tmp_path) as c:
+        response = c.post(
+            "/mcp",
+            content=b"x" * (orrery.MAX_BODY + 1),
+            headers={"accept": "application/json, text/event-stream"},
+        )
+    assert response.status_code == 413
+
+
+def test_public_mcp_mode_audits_call(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("ORRERY_APP_SECRET", raising=False)
+    monkeypatch.setenv("STATMESH_MCP_PUBLIC", "1")
+    with app_client(tmp_path) as c, caplog.at_level(logging.INFO, logger="statmesh.orrery"):
+        assert post_mcp(c).status_code != 401
+    assert '"event": "orrery_mcp"' in caplog.text
+    assert '"sub": "public"' in caplog.text
 
 
 def test_manifest_shape(secret, tmp_path, monkeypatch):
@@ -125,6 +343,13 @@ def test_manifest_shape(secret, tmp_path, monkeypatch):
     assert m["manifestVersion"] == 1 and m["id"] == "statmesh" and m["auth"] == "orrery-jwt"
     assert m["permission"] == "read" and m["capabilities"] == ["table", "timeseries", "link"]
     assert m["mcp"]["url"] == m["baseUrl"] + "/mcp" and "sso" not in m
+
+
+def test_manifest_jwks_auth(tmp_path, jwks, monkeypatch):
+    monkeypatch.delenv("ORRERY_BASE_URL", raising=False)
+    with app_client(tmp_path) as c:
+        manifest = c.get("/.well-known/orrery-app.json", headers={"host": "testserver"}).json()
+    assert manifest["auth"] == "orrery-jwks"
 
 
 def test_manifest_pinned_origin(secret, tmp_path, monkeypatch):

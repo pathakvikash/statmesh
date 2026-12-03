@@ -30,3 +30,5 @@ services:
         sync: false # prompted on first apply: <service>.onrender.com (and your custom domain, comma list)
       - key: STATMESH_PUBLIC_URL
         sync: false # optional: https://<service>.onrender.com
+      # - key: STATMESH_MCP_PUBLIC
+      #   value: "1" # optional: public /mcp access when ORRERY_APP_SECRET is unset

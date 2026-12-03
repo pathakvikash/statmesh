@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
 
-from statmesh import service
+from statmesh import orrery, service
 from statmesh.api.app import create_app
 from statmesh.core.catalog import Catalog
 from statmesh.core.models import DatasetMeta, Licence, Manifest, SeriesMeta
@@ -51,6 +51,15 @@ def build(tmp_path, **kw):
     kw.setdefault("allowed_hosts", ("testserver", "localhost:*"))
     service.configure(Settings(data_dir=tmp_path, **kw))
     return TestClient(create_app())
+
+
+def mcp_headers(monkeypatch):
+    monkeypatch.setenv("ORRERY_APP_SECRET", "test-secret-not-real")
+    monkeypatch.setattr(orrery, "verify_jwt", lambda token: {"sub": "test@example.com"})
+    return {
+        "accept": "application/json, text/event-stream",
+        "authorization": "Bearer test-token",
+    }
 
 
 @pytest.fixture
@@ -168,11 +177,11 @@ def test_mcp_tools(tmp_path):
     assert o.structured_content["columns"][:3] == ["geo", "period_start", "value"]  # compact
 
 
-def test_mcp_mounted_at_http(tmp_path):
+def test_mcp_mounted_at_http(tmp_path, monkeypatch):
     with build(tmp_path, allowed_hosts=("testserver",)) as c:
         r = c.post(
             "/mcp",
-            headers={"accept": "application/json, text/event-stream"},
+            headers=mcp_headers(monkeypatch),
             json={
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -326,12 +335,13 @@ def test_host_allowlist_guards_rest_routes(tmp_path):
         assert c.get("/healthz", headers={"host": "evil.example"}).status_code == 200
 
 
-def test_mcp_origin_derived_from_allowed_hosts(tmp_path):
+def test_mcp_origin_derived_from_allowed_hosts(tmp_path, monkeypatch):
+    headers = mcp_headers(monkeypatch)
     with build(tmp_path) as c:
         r = c.post(
             "/mcp",
             headers={
-                "accept": "application/json, text/event-stream",
+                **headers,
                 "host": "localhost:8000",
                 "origin": "http://localhost:8000",
             },
@@ -341,7 +351,7 @@ def test_mcp_origin_derived_from_allowed_hosts(tmp_path):
         r = c.post(
             "/mcp",
             headers={
-                "accept": "application/json, text/event-stream",
+                **headers,
                 "host": "localhost:8000",
                 "origin": "http://evil.example",
             },
