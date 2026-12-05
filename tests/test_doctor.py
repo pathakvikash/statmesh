@@ -1,9 +1,11 @@
 import json
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
 from statmesh.core.connector import list_connectors
+from statmesh.core.http import RateLimited
 from statmesh.doctor import check, doctor_cmd
 from statmesh.settings import Settings
 
@@ -49,3 +51,32 @@ def test_key_straddling_the_160_cut_is_redacted(monkeypatch):
     r = check("fred")
     assert r.status == "fail" and key not in r.detail and key[:10] not in r.detail
     assert len(r.detail) <= 160
+
+
+def test_rate_limited_is_skip(monkeypatch):
+    def limited(_):
+        raise RateLimited(1.0)
+
+    monkeypatch.setattr("statmesh.doctor.load_requests", limited)
+    r = check("worldbank")
+    assert r.status == "skip" and "rate limited" in r.detail
+
+
+def test_live_rate_limit_becomes_skip(pytester):
+    pytester.makeconftest((Path(__file__).parent.parent / "conftest.py").read_text())
+    pytester.makepyfile(
+        """
+        import pytest
+        from statmesh.core.http import RateLimited
+
+        @pytest.mark.live
+        def test_a():
+            raise RateLimited(1.0)
+
+        def test_b():
+            raise RateLimited(1.0)
+        """
+    )
+    pytester.runpytest("-m", "live or not live", "-p", "no:cacheprovider").assert_outcomes(
+        skipped=1, failed=1
+    )

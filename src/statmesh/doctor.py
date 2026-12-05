@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 from statmesh.core.connector import connector_dir, list_connectors, load_connector
-from statmesh.core.http import HttpClient
+from statmesh.core.http import HttpClient, RateLimited
 from statmesh.core.models import Manifest
 from statmesh.settings import Settings
 from statmesh.testing.fixtures import RecordingTransport, load_requests
@@ -78,6 +78,11 @@ def check(source: str, *, offline: bool = False, settings: Settings | None = Non
         status = probe.seen[-1][0] if probe.seen else 0
         detail = f"{len(probe.seen)} request(s), last {status}, {sum(n for _, n in probe.seen)} B"
         return Result(source, key, "ok", round((time.monotonic() - t0) * 1000), detail)
+    except RateLimited as e:  # upstream throttling is not a connector fault
+        return Result(
+            source, key, "skip", round((time.monotonic() - t0) * 1000),
+            f"rate limited (retry after {e.retry_after:.0f}s)",
+        )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - any failure is a doctor "fail", never a crash
         msg = f"{type(e).__name__}: {e}"
         return Result(  # redact the whole message first: a key cut at 160 would no longer match
