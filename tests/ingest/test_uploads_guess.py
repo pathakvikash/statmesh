@@ -51,6 +51,17 @@ def test_country_names_with_unmatched():
     assert g["geo"]["unmatched"] == ["Narnia"] and g["geo"]["confidence"] == 0.8
 
 
+def test_weak_geo_is_geo_not_indicator():
+    # 75% matched (below the 0.8 bar): still the geo column, never the indicator
+    names = ["France", "Germany", "Italy", "Narnia"]
+    rows = [[n, y, "gdp", "1"] for n in names for y in ("2020", "2021")]
+    g = guess_mapping(["Country", "year", "series", "v"], rows)
+    assert g["geo"]["column"] == "Country" and g["geo"]["confidence"] == 0.75
+    assert g["geo"]["unmatched"] == ["Narnia"]
+    assert g["indicator"]["column"] == "series"
+    assert any("75%" in w for w in g["warnings"])
+
+
 def test_no_geo():
     rows = [["2020", "apple", "1"], ["2021", "pear", "2"], ["2022", "plum", "3"]]
     g = guess_mapping(["year", "fruit", "v"], rows)

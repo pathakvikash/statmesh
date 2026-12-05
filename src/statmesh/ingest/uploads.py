@@ -99,7 +99,9 @@ def _guess_period(names, cols):
 
 
 def _guess_geo(names, cols, skip):
-    best = (0.0, None)
+    # confident: >= 0.8 of values match; weak: a geo-like header with >= 0.5, returned with its
+    # (low) confidence and unmatched list so the user fixes values instead of losing the column.
+    best = weak = (0.0, None)
     for name, cells in zip(names, cols, strict=True):
         vals = [c for c in cells if c]
         if name == skip or not vals:
@@ -112,9 +114,12 @@ def _guess_geo(names, cols, skip):
                 continue  # unit codes (MW, TJ, KG, MT, NO) and words (IN, IT) are valid ISO2
             ok = {v for v in set(vals) if not to_geo(v, scheme).startswith("unmapped:")}
             f = sum(v in ok for v in vals) / len(vals)
+            miss = sorted({v for v in vals if v not in ok})[:50]
             if f >= 0.8 and (f + 0.1 * hint) > best[0]:
-                miss = sorted({v for v in vals if v not in ok})[:50]
                 best = (f + 0.1 * hint, (name, scheme, f, miss))
+            elif hint and f >= 0.5 and f > weak[0]:
+                weak = (f, (name, scheme, f, miss))
+    best = best if best[1] else weak
     if not best[1]:
         return {
             "column": None,
@@ -194,6 +199,8 @@ def guess_mapping(header: list[str], rows: list[list[str]], sample: int = 500) -
         warnings.append("no period column found")
     if not geo["column"]:
         warnings.append("no geo column matched; supply a constant geo")
+    elif geo["confidence"] < 0.8:
+        warnings.append(f"only {geo['confidence']:.0%} of geo values matched; fix the rest")
 
     taken = {period["column"], geo["column"]}
     vcols, vconf = [], []
@@ -356,7 +363,7 @@ def dry_run(settings: Settings, upload_id: str, mapping: dict, geo_fixes: dict[s
     starts = t["period_start"].to_pylist()
     return {
         **conn.last_report,
-        "series": len(set(zip(t["indicator_id"].to_pylist(), t["geo"].to_pylist(), strict=True))),
+        "series": len(set(t["indicator_id"].to_pylist())),  # catalog rows: one per indicator
         "indicators": sorted(set(t["indicator_id"].to_pylist())),
         "geos": sorted(set(t["geo"].to_pylist())),
         "years": [min(starts).year, max(starts).year] if starts else [],

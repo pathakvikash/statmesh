@@ -42,7 +42,7 @@ def test_full_flow(c, tmp_path):
     assert p["mapping"]["geo"]["column"] == "Country" and p["wide_years_message"] is None
     body = {"mapping": MAPPING, "name": "My GDP"}
     rep = c.post(f"/uploads/{uid}/mapping", json=body, headers=H).json()
-    assert rep["series"] == 2 and rep["years"] == [2020, 2021]
+    assert rep["series"] == 1 and rep["years"] == [2020, 2021]
     ing = c.post(f"/uploads/{uid}/ingest", json=body, headers=H).json()
     sid = ing["source_id"]
     assert sid.startswith("up_my_gdp_") and ing["rows"] == 2 and ing["series"] == 1

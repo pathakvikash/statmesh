@@ -15,7 +15,7 @@ const LINKS = [
   { href: "/chat", label: "Chat" },
 ];
 
-export function Nav() {
+export function Nav({ hosted = false }: { hosted?: boolean }) {
   const path = usePathname();
   const assistant = useAssistant();
   const [open, setOpen] = useState(false);
@@ -29,6 +29,7 @@ export function Nav() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  const links = hosted ? LINKS : [...LINKS, { href: "/add", label: "Add data" }];
   const active = (href: string) => (href === "/search" ? path.startsWith("/search") || path.startsWith("/series") : path.startsWith(href));
 
   return (
@@ -38,7 +39,7 @@ export function Nav() {
           <Logo />
         </Link>
         <div className="order-3 flex w-full gap-1 border-t border-border/60 sm:order-none sm:w-auto sm:border-0">
-        {LINKS.map((l) => (
+        {links.map((l) => (
           <Link key={l.href} href={l.href} aria-current={active(l.href) ? "page" : undefined}
             className={`flex min-h-11 flex-1 items-center justify-center rounded-lg px-3 text-sm transition-colors hover:bg-muted sm:min-h-0 sm:flex-none sm:py-1.5 ${active(l.href) ? "font-medium text-foreground" : "text-muted-foreground"}`}>
             {l.label}

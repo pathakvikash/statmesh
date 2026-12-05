@@ -28,7 +28,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen font-sans antialiased">
         <AssistantProvider hosted={isHosted()}>
           <OrreryStrip />
-          <Nav />
+          <Nav hosted={isHosted()} />
           <main className="mx-auto max-w-[1200px] px-4 py-8 sm:px-6">{children}</main>
         </AssistantProvider>
       </body>
