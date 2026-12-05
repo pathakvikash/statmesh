@@ -59,9 +59,10 @@ def rate_limit_per_min() -> int:
         return RATE_PER_MIN
 
 
-def rate_check(sub: str, n: int = 1, *, now: float | None = None) -> int:
-    """Count `n` tool calls for `sub`. Returns 0 if allowed, else seconds until a call is allowed."""
-    limit = rate_limit_per_min()
+def rate_check(sub: str, n: int = 1, *, now: float | None = None, limit: int | None = None) -> int:
+    """Count `n` calls for `sub`. Returns 0 if allowed, else seconds until a call is allowed.
+    `limit` overrides the per-minute Orrery default (hosted uploads pass their own)."""
+    limit = rate_limit_per_min() if limit is None else limit
     if limit <= 0 or n <= 0:
         return 0
     t = time.monotonic() if now is None else now
@@ -92,11 +93,10 @@ def _b64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
-    """Verify an Orrery service token using the configured auth mode."""
-    secret = _env("ORRERY_APP_SECRET")
-    if not secret:
-        return _verify_jwks_jwt(token, now=now)
+def verify_hs256(
+    token: str, secret: str, *, iss: str, aud: str, now: float | None = None
+) -> dict[str, Any]:
+    """Verify an HS256 JWT: signature, iss, aud, exp, iat and a non-empty string sub."""
     try:
         h, p, s = token.split(".")
         header, claims, sig = json.loads(_b64(h)), json.loads(_b64(p)), _b64(s)
@@ -110,11 +110,10 @@ def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
     if not isinstance(claims, dict):
         raise AuthError("bad claims")
     t = time.time() if now is None else now
-    if claims.get("iss") != _env("ORRERY_ISSUER", "orrery"):
+    if claims.get("iss") != iss:
         raise AuthError("bad iss")
-    aud = claims.get("aud")
-    want_aud = _env("ORRERY_APP_ID", "statmesh")
-    if want_aud != aud and not (isinstance(aud, list) and want_aud in aud):
+    got_aud = claims.get("aud")
+    if aud != got_aud and not (isinstance(got_aud, list) and aud in got_aud):
         raise AuthError("bad aud")
     exp, iat = claims.get("exp"), claims.get("iat")
     if not isinstance(exp, (int, float)) or exp + SKEW_S < t:
@@ -123,6 +122,21 @@ def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
         raise AuthError("iat in the future")
     if not isinstance(claims.get("sub"), str) or not claims["sub"]:
         raise AuthError("missing sub")
+    return claims
+
+
+def verify_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
+    """Verify an Orrery service token using the configured auth mode."""
+    secret = _env("ORRERY_APP_SECRET")
+    if not secret:
+        return _verify_jwks_jwt(token, now=now)
+    claims = verify_hs256(
+        token,
+        secret,
+        iss=_env("ORRERY_ISSUER", "orrery"),  # type: ignore[arg-type]
+        aud=_env("ORRERY_APP_ID", "statmesh"),  # type: ignore[arg-type]
+        now=now,
+    )
     if "purpose" in claims:  # handoff (e.g. sso) tokens are not service tokens
         raise AuthError("not a service token")
     return claims

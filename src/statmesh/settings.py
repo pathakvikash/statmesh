@@ -10,6 +10,14 @@ from typing import Literal
 _MEM = re.compile(r"\d+(\.\d+)?\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)", re.IGNORECASE)
 _ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-]+(\[[0-9A-Fa-f:]+\])?(:\d{1,5})?")
 
+_S3_VARS = (
+    "STATMESH_S3_ENDPOINT",
+    "STATMESH_S3_BUCKET",
+    "STATMESH_S3_REGION",
+    "STATMESH_S3_ACCESS_KEY_ID",
+    "STATMESH_S3_SECRET_ACCESS_KEY",
+)
+
 
 def _get(env: Mapping[str, str], name: str, default):
     """env value, or `default` when unset or empty (hosted platforms pass "" for unset)."""
@@ -53,6 +61,11 @@ class Settings:
     share_ttl_days: int = 0  # 0 = forever
     export_max_rows: int = 5_000_000
     upload_max_mb: int = 200  # self-host data uploads (POST /uploads)
+    hosted_uploads: bool = False  # STATMESH_HOSTED_UPLOADS=1: signed-in users upload private data
+    upload_quota_mb: int = 25
+    upload_max_sources: int = 10
+    upload_rate_per_min: int = 20
+    viewer_duckdb_memory: str = "64MB"
     allowed_hosts: tuple[str, ...] = (
         "localhost:*",
         "127.0.0.1:*",
@@ -78,6 +91,9 @@ class Settings:
             ("share_max_bytes", "STATMESH_SHARE_MAX_BYTES", 1),
             ("export_max_rows", "STATMESH_EXPORT_MAX_ROWS", 1),
             ("upload_max_mb", "STATMESH_UPLOAD_MAX_MB", 1),
+            ("upload_quota_mb", "STATMESH_UPLOAD_QUOTA_MB", 1),
+            ("upload_max_sources", "STATMESH_UPLOAD_MAX_SOURCES", 1),
+            ("upload_rate_per_min", "STATMESH_UPLOAD_RATE_PER_MIN", 1),
         ):
             if getattr(self, name) < lo:
                 raise ValueError(f"{var} must be >= {lo}, got {getattr(self, name)}")
@@ -86,6 +102,21 @@ class Settings:
                 f"STATMESH_SHARE_MAX_BYTES must be <= 262144 in hosted mode (nginx body cap), "
                 f"got {self.share_max_bytes}"
             )
+        if self.hosted_uploads:
+            if not _MEM.fullmatch(self.viewer_duckdb_memory):
+                raise ValueError(
+                    f"STATMESH_VIEWER_DUCKDB_MEMORY must look like 64MB, got {self.viewer_duckdb_memory!r}"
+                )
+            if self.mode == "hosted":
+                if len(os.environ.get("STATMESH_USER_TOKEN_SECRET", "").strip()) < 32:
+                    raise ValueError(
+                        "STATMESH_USER_TOKEN_SECRET (>= 32 chars) is required with STATMESH_HOSTED_UPLOADS=1"
+                    )
+                missing = [n for n in _S3_VARS if not os.environ.get(n, "").strip()]
+                if missing:
+                    raise ValueError(
+                        f"{', '.join(missing)} required with STATMESH_HOSTED_UPLOADS=1"
+                    )
         if self.public_url and not _ORIGIN.fullmatch(self.public_url):
             raise ValueError(
                 f"STATMESH_PUBLIC_URL must be http(s)://host[:port] with no path, got {self.public_url!r}"
@@ -119,6 +150,7 @@ class Settings:
             raise ValueError(f"STATMESH_MODE must be self_host or hosted, got {mode!r}")
         d = cls()
         hosted = mode == "hosted"
+        hosted_uploads = env.get("STATMESH_HOSTED_UPLOADS", "").strip() == "1"
         cdir = env.get("STATMESH_CONNECTORS_DIR")
         return cls(
             data_dir=Path(env.get("STATMESH_DATA_DIR", "data")),
@@ -155,6 +187,21 @@ class Settings:
             ),
             share_ttl_days=int(_get(env, "STATMESH_SHARE_TTL_DAYS", 90 if hosted else 0)),
             export_max_rows=int(_get(env, "STATMESH_EXPORT_MAX_ROWS", d.export_max_rows)),
-            upload_max_mb=int(_get(env, "STATMESH_UPLOAD_MAX_MB", d.upload_max_mb)),
+            upload_max_mb=int(
+                _get(
+                    env,
+                    "STATMESH_UPLOAD_MAX_MB",
+                    4 if hosted and hosted_uploads else d.upload_max_mb,
+                )
+            ),
+            hosted_uploads=hosted_uploads,
+            upload_quota_mb=int(_get(env, "STATMESH_UPLOAD_QUOTA_MB", d.upload_quota_mb)),
+            upload_max_sources=int(_get(env, "STATMESH_UPLOAD_MAX_SOURCES", d.upload_max_sources)),
+            upload_rate_per_min=int(
+                _get(env, "STATMESH_UPLOAD_RATE_PER_MIN", d.upload_rate_per_min)
+            ),
+            viewer_duckdb_memory=_get(
+                env, "STATMESH_VIEWER_DUCKDB_MEMORY", d.viewer_duckdb_memory
+            ).strip(),
             python_sandbox=_flag(env, "STATMESH_PYTHON_SANDBOX", False),
         )

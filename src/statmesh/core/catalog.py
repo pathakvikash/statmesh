@@ -105,8 +105,13 @@ TRUNCATED = "truncated: the connector dropped rows at max_rows; results are inco
 class LicenceIndex:
     """series > dataset > source licence resolution without per-key queries. Immutable."""
 
-    def __init__(self, sources: dict, datasets: dict, series: dict):
+    def __init__(self, sources: dict, datasets: dict, series: dict, owners: dict | None = None):
         self._src, self._ds, self._ser = sources, datasets, series
+        self._owners = owners or {}
+
+    def owner(self, source_id: str) -> str | None:
+        """Owner id of an upload source (manifest options.owner), None for public sources."""
+        return self._owners.get(source_id)
 
     def licence(self, series_key: str) -> Licence:
         parts = series_key.split(":")
@@ -192,6 +197,16 @@ class Catalog:
                         )
                     },
                 )  # fmt: skip
+                ix._owners = {  # only upload sources carry an owner; parse their manifests once per version
+                    r["id"]: o
+                    for r in self._all(
+                        "SELECT id, manifest_json FROM sources WHERE id LIKE 'up\\_%' ESCAPE '\\'"
+                    )
+                    if isinstance(
+                        o := (json.loads(r["manifest_json"]).get("options") or {}).get("owner"), str
+                    )
+                    and o
+                }
                 self._lic_cache = (ver, ix)
             return self._lic_cache[1]
 
