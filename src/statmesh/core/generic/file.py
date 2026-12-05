@@ -255,12 +255,17 @@ def _local_file(url: str, cap: int) -> Path:
 
     Reads os.environ directly: Settings.from_env() validates unrelated settings (contact email).
     """
-    if os.environ.get("STATMESH_MODE", "self_host") == "hosted":
+    hosted = os.environ.get("STATMESH_MODE", "self_host") == "hosted"
+    if hosted and os.environ.get("STATMESH_HOSTED_UPLOADS", "").strip() != "1":
         raise PermissionError(f"{url}: file:// URLs are refused when STATMESH_MODE=hosted")
     p = urlsplit(url)
     if p.netloc not in ("", "localhost"):
         raise ValueError(f"{url}: file:// URLs must be local paths, e.g. file:///data/x.csv")
     path = Path(url2pathname(p.path))
+    if hosted:  # hosted uploads: only files under <data_dir>/uploads (before is_file: no probing)
+        root = (Path(os.environ.get("STATMESH_DATA_DIR", "data")) / "uploads").resolve()
+        if not path.resolve().is_relative_to(root):
+            raise PermissionError(f"{url}: only uploaded files may be read when hosted")
     if not path.is_file():
         raise FileNotFoundError(f"{url}: no such file")
     if path.stat().st_size > cap:

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 import yaml
 
 from statmesh.core.api_models import (
@@ -48,7 +49,9 @@ from statmesh.core.licence import can_serve
 from statmesh.core.models import FetchRequest, Licence, Manifest
 from statmesh.core.storage import Storage
 from statmesh.ingest import uploads
+from statmesh.ingest.blobstore import S3Store
 from statmesh.ingest.ondemand import fetch_on_demand
+from statmesh.orrery import rate_check
 from statmesh.query import QueryEngine
 from statmesh.search.search import SEARCH_POOL, dataset_info, search, series_topics
 from statmesh.search.topics import TAXONOMY, check_topics
@@ -79,6 +82,7 @@ def configure(settings: Settings | None = None, http_for=get_http) -> QueryEngin
         _http_for = http_for
         if _engine_:
             _engine_.close()
+        _hydrated.clear()
         _owner_engines.clear()  # ponytail: evicted engines are not closed (a reader may hold one)
         _engine_ = QueryEngine(settings or Settings.from_env())
         return _engine_
@@ -511,6 +515,12 @@ def series_freq(series_id: str, viewer: str | None = None) -> str | None:
     return _series(_engine(), series_id, viewer)[1].get("freq")
 
 
+def _source_url(eng: QueryEngine, source_id: str, ds: dict, src: dict) -> str | None:
+    if source_id.startswith("up_"):  # the dataset url is a server path: show the filename only
+        return uploads.display_name(eng.settings, source_id)
+    return ds.get("source_url") or src.get("endpoint")
+
+
 def describe_series(series_id: str, viewer: str | None = None) -> SeriesDetail:
     eng = _engine_for(series_id, viewer)
     key, s = _series(eng, series_id, viewer)
@@ -526,7 +536,7 @@ def describe_series(series_id: str, viewer: str | None = None) -> SeriesDetail:
     cites = _cites(eng, "", ["series_id"], [[series_id]])
     return SeriesDetail(
         **hit.model_dump(), description=s["description"], dims=json.loads(s["dims_json"]),
-        geos=s["geos"].split(), source_url=ds.get("source_url") or src.get("endpoint"),
+        geos=s["geos"].split(), source_url=_source_url(eng, s["source_id"], ds, src),
         last_updated=ds.get("source_updated_at"), last_ingested_at=ds.get("last_ingested_at"),
         citation=cites[0],
     )  # fmt: skip
@@ -1066,20 +1076,138 @@ def _graph(expand: str | None) -> GraphResult:
     return GraphResult(nodes=nodes[:GRAPH_CAP], edges=edges, truncated=trunc, cap=GRAPH_CAP)
 
 
-# ---- data uploads (self-host only; the REST router in api/uploads.py is a thin wrapper) ----------
+# ---- data uploads (the REST router in api/uploads.py is a thin wrapper) --------------------------
+# Self-host: `viewer` is ignored. Hosted: off (KeyError) unless settings.hosted_uploads; then
+# `viewer` (verified owner id) is required (NotSignedIn), every id must be the viewer's (KeyError),
+# files live in a private object store and are restored lazily per viewer (ensure_hydrated).
 
 _upload_transport = None  # tests swap in an httpx.MockTransport for URL import
+_upload_store = None  # tests swap in an S3Store over a fake transport; None -> S3Store.from_env()
+_hydrated: set[str] = set()
+_hydrate_lock = threading.Lock()
+_hydrate_locks: dict[str, threading.Lock] = {}
+_upload_gate = threading.BoundedSemaphore(1)  # hosted: one heavy upload job at a time
+MAX_PENDING = 3
 
 
 class UploadTooLarge(Exception):
     pass
 
 
-def _upload_settings() -> Settings:
+class UploadQuotaExceeded(UploadTooLarge):
+    """Quota, source count or pending count exceeded (REST: 413)."""
+
+
+class NotSignedIn(Exception):
+    """Hosted uploads need a verified viewer (REST: 401)."""
+
+
+class UploadRateLimited(Exception):
+    """Per-user upload rate hit (REST: 429, Retry-After: retry_after)."""
+
+    def __init__(self, retry_after: int):
+        super().__init__(f"too many uploads; retry in {retry_after}s")
+        self.retry_after = retry_after
+
+
+class UploadBusy(Exception):
+    """Another heavy upload job is running (REST: 429)."""
+
+
+class UploadStoreError(Exception):
+    """The object store failed (REST: 502)."""
+
+
+def _upload_settings(viewer: str | None = None) -> tuple[Settings, str | None]:
+    """(settings, owner id): owner is None in self-host."""
     s = _engine().settings
-    if s.mode == "hosted":
+    if s.mode != "hosted":
+        return s, None
+    if not s.hosted_uploads:
         raise KeyError("not found")
-    return s
+    if not viewer:
+        raise NotSignedIn("sign in to use uploads")
+    return s, viewer
+
+
+def _store():
+    global _upload_store
+    if _upload_store is None:
+        _upload_store = S3Store.from_env()
+    if _upload_store is None:
+        raise UploadStoreError("object store is not configured")
+    return _upload_store
+
+
+@contextmanager
+def _store_errors() -> Iterator[None]:
+    try:
+        yield
+    except (OSError, httpx.HTTPError) as e:
+        raise UploadStoreError(f"object store error: {type(e).__name__}") from None
+
+
+def ensure_hydrated(viewer: str | None) -> None:
+    """Hosted uploads: restore `viewer`'s uploads from the bucket once per process (call before
+    owner reads). No-op otherwise. Raises UploadStoreError; a failure is retried on the next call."""
+    s = _engine().settings
+    if not (viewer and s.mode == "hosted" and s.hosted_uploads) or viewer in _hydrated:
+        return
+    with _hydrate_lock:
+        lock = _hydrate_locks.setdefault(viewer, threading.Lock())
+    with lock:
+        if viewer in _hydrated:
+            return
+        with _store_errors():
+            uploads.hydrate(s, _store(), viewer)
+        _hydrated.add(viewer)
+
+
+def _owner_ctx(viewer: str | None, upload_id: str | None = None) -> tuple[Settings, str | None]:
+    """Settings + owner for an upload call: hydrates, then checks `upload_id` (or `up_` source
+    id) belongs to the owner."""
+    s, owner = _upload_settings(viewer)
+    if owner:
+        ensure_hydrated(owner)
+        if upload_id is not None:
+            uploads.check_owner(s, owner, upload_id)
+    return s, owner
+
+
+def _rate(s: Settings, owner: str | None) -> None:
+    if owner and (wait := rate_check(f"upload:{owner}", limit=s.upload_rate_per_min)):
+        raise UploadRateLimited(wait)
+
+
+@contextmanager
+def _gate(owner: str | None) -> Iterator[None]:
+    if not owner:
+        yield
+        return
+    if not _upload_gate.acquire(blocking=False):
+        raise UploadBusy("another upload is being processed; retry shortly")
+    try:
+        yield
+    finally:
+        _upload_gate.release()
+
+
+def _admit_pending(s: Settings, owner: str) -> None:
+    """Before a new file is written: sweep stale pending uploads, cap how many wait."""
+    uploads.sweep_pending(s)
+    if len(uploads.pending(s, owner)) >= MAX_PENDING:
+        raise UploadQuotaExceeded(f"at most {MAX_PENDING} files can wait to be ingested")
+
+
+def _admit_size(s: Settings, owner: str, size: int) -> None:
+    """After a new file is on disk: bucket + other pending files + this one within the quota."""
+    with _store_errors():
+        used, _ = uploads.stored_usage(_store(), owner)
+    used += sum(
+        r.stat().st_size for d, _ in uploads.pending(s, owner) for r in d.glob("raw.*")
+    )  # includes the new file
+    if used > s.upload_quota_mb << 20:
+        raise UploadQuotaExceeded(f"upload quota of {s.upload_quota_mb} MB exceeded")
 
 
 _V4_IN_V6 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96"))
@@ -1106,7 +1234,7 @@ def _upload_errors(s: Settings) -> Iterator[None]:
 
 
 def _check_public_host(host: str) -> None:
-    # ponytail: redirect hops are not re-checked (and DNS can change after this check)
+    # ponytail: DNS can change after this check (rebinding); hosted URL import re-checks each hop
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror:
@@ -1120,12 +1248,17 @@ def _check_public_host(host: str) -> None:
             raise ValueError(f"{host!r} resolves to a non-public address; refusing")
 
 
-async def save_upload(filename: str, stream, content_length: int | None = None) -> dict:
-    s = _upload_settings()
+async def save_upload(
+    filename: str, stream, content_length: int | None = None, viewer: str | None = None
+) -> dict:
+    s, owner = _owner_ctx(viewer)
     cap = s.upload_max_mb << 20
     if content_length is not None and content_length > cap:
         raise UploadTooLarge(f"file exceeds {s.upload_max_mb} MB")
-    upload_id, raw = uploads.start_upload(s.data_dir, filename)
+    if owner:
+        _rate(s, owner)
+        _admit_pending(s, owner)
+    upload_id, raw = uploads.start_upload(s.data_dir, filename, owner)
     n = 0
     try:
         # ponytail: blocking writes on the event loop; fine for localhost use
@@ -1137,6 +1270,8 @@ async def save_upload(filename: str, stream, content_length: int | None = None) 
                 f.write(b)
         if n == 0:
             raise ValueError("empty file")
+        if owner:
+            _admit_size(s, owner, n)
     except BaseException:
         shutil.rmtree(raw.parent, ignore_errors=True)
         try:
@@ -1147,16 +1282,22 @@ async def save_upload(filename: str, stream, content_length: int | None = None) 
     return {"upload_id": upload_id, "filename": Path(filename).name[:200], "size": n}
 
 
-def fetch_upload_url(url: str) -> dict:
-    s = _upload_settings()
+def fetch_upload_url(url: str, viewer: str | None = None) -> dict:
+    s, owner = _owner_ctx(viewer)
     p = urlsplit(url)
     if p.scheme != "https" or not p.hostname:
         raise ValueError("only https:// URLs are supported")
+    if owner:
+        _rate(s, owner)
+        _admit_pending(s, owner)
     _check_public_host(p.hostname)
-    upload_id, raw = uploads.start_upload(s.data_dir, p.path)
+    upload_id, raw = uploads.start_upload(s.data_dir, p.path, owner)
     man = Manifest(id="uploads", name="uploads", kind="file", licence=Licence(
         name="Private upload", url="", redistribute="no", attribution="upload"))  # fmt: skip
-    http = HttpClient(man, s, None, transport=_upload_transport)
+    http = HttpClient(
+        man, s, None, transport=_upload_transport,
+        check_host=_check_public_host if owner else None,  # every redirect hop, hosted only
+    )  # fmt: skip
     try:
         if not robots_ok(url, http):
             raise ValueError("robots.txt forbids fetching this URL")
@@ -1166,6 +1307,8 @@ def fetch_upload_url(url: str) -> dict:
             if "exceeds" in str(e):
                 raise UploadTooLarge(f"file exceeds {s.upload_max_mb} MB") from None
             raise
+        if owner:
+            _admit_size(s, owner, raw.stat().st_size)
     except BaseException:
         shutil.rmtree(raw.parent, ignore_errors=True)
         raise
@@ -1174,11 +1317,20 @@ def fetch_upload_url(url: str) -> dict:
     return {"upload_id": upload_id, "filename": Path(p.path).name[:200], "size": raw.stat().st_size}
 
 
-def preview_upload(upload_id: str, sheet: str | None = None, skip_rows: int = 0) -> dict:
-    s = _upload_settings()
-    with _upload_errors(s):
+def preview_upload(
+    upload_id: str, sheet: str | None = None, skip_rows: int = 0, viewer: str | None = None
+) -> dict:
+    s, owner = _owner_ctx(viewer, upload_id)
+    if owner:
+        _rate(s, owner)
+    with _gate(owner), _upload_errors(s):
         header, rows = uploads.read_sample(
-            s.data_dir, upload_id, sheet=sheet, skip_rows=skip_rows, n=500
+            s.data_dir,
+            upload_id,
+            sheet=sheet,
+            skip_rows=skip_rows,
+            n=500,
+            max_mb=uploads.hosted_cap_mb(s),
         )
     mapping = uploads.guess_mapping(header, rows)
     msg = "years as columns are not supported; reshape to long format"
@@ -1186,30 +1338,71 @@ def preview_upload(upload_id: str, sheet: str | None = None, skip_rows: int = 0)
             "wide_years_message": msg if mapping["wide_years"] else None}  # fmt: skip
 
 
-def check_upload_mapping(upload_id: str, mapping: dict, geo_fixes: dict[str, str]) -> dict:
-    s = _upload_settings()
-    with _upload_errors(s):
+def check_upload_mapping(
+    upload_id: str, mapping: dict, geo_fixes: dict[str, str], viewer: str | None = None
+) -> dict:
+    s, owner = _owner_ctx(viewer, upload_id)
+    if owner:
+        _rate(s, owner)
+    with _gate(owner), _upload_errors(s):
         return uploads.dry_run(s, upload_id, mapping, geo_fixes)
 
 
-def ingest_upload(upload_id: str, mapping: dict, geo_fixes: dict[str, str], name: str) -> dict:
-    s = _upload_settings()
-    with _upload_errors(s):
+def ingest_upload(
+    upload_id: str, mapping: dict, geo_fixes: dict[str, str], name: str, viewer: str | None = None
+) -> dict:
+    s, owner = _owner_ctx(viewer, upload_id)
+    if owner:
+        _rate(s, owner)
+    with _gate(owner), _upload_errors(s):
         report = uploads.dry_run(s, upload_id, mapping, geo_fixes)  # validates before any write
+        if owner:
+            store = _store()
+            with _store_errors():
+                used, count = uploads.stored_usage(store, owner, upload_id)
+            raw = next(uploads.upload_dir(s.data_dir, upload_id).glob("raw.*"))
+            if used + raw.stat().st_size > s.upload_quota_mb << 20:
+                raise UploadQuotaExceeded(f"upload quota of {s.upload_quota_mb} MB exceeded")
+            if count >= s.upload_max_sources:
+                raise UploadQuotaExceeded(f"at most {s.upload_max_sources} uploads per user")
+            with _store_errors():
+                was_persisted = uploads.is_persisted(store, owner, upload_id)
         sid = uploads.write_connector(s, upload_id, mapping, geo_fixes, name)
-        return {**report, **uploads.ingest_upload(s, sid)}
+        out = uploads.ingest_upload(s, sid)
+        if owner:
+            try:
+                with _store_errors():
+                    uploads.persist(s, store, upload_id)
+            except UploadStoreError:
+                # local copy goes either way (it must agree with the bucket). A re-ingest leaves
+                # the bucket's last good version alone: the next request restores it (hydrate).
+                # Only a first ingest's partial objects are removed.
+                uploads.delete_upload(s, sid)
+                if was_persisted:
+                    _hydrated.discard(owner)
+                else:
+                    try:
+                        uploads.forget(store, owner, upload_id)
+                    except (OSError, httpx.HTTPError):
+                        pass
+                raise
+        return {**report, **out}
 
 
-def list_uploads() -> list[dict]:
-    s = _upload_settings()
-    rows = uploads.list_uploads(s)
+def list_uploads(viewer: str | None = None) -> list[dict]:
+    s, owner = _owner_ctx(viewer)
+    rows = uploads.list_uploads(s, owner)
     for r in rows:
         r["last_error"] = r["last_error"] and _scrub(s, r["last_error"])
     return rows
 
 
-def delete_upload(upload_or_source_id: str) -> None:
-    s = _upload_settings()
+def delete_upload(upload_or_source_id: str, viewer: str | None = None) -> None:
+    s, owner = _owner_ctx(viewer, upload_or_source_id)
+    if owner:  # the bucket first: if it fails the upload stays and can be retried
+        uid = uploads.check_owner(s, owner, upload_or_source_id)
+        with _store_errors():
+            uploads.forget(_store(), owner, uid)
     if upload_or_source_id.startswith("up_"):
         return uploads.delete_upload(s, upload_or_source_id)
     d = uploads.upload_dir(s.data_dir, upload_or_source_id)  # KeyError unless 12 hex

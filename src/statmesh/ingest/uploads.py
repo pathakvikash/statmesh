@@ -16,6 +16,7 @@ from itertools import islice
 from pathlib import Path
 
 import duckdb
+import httpx
 import yaml
 
 from statmesh.core import http as _http
@@ -284,7 +285,7 @@ def _raw(d: Path) -> Path:
     return next(d.glob("raw.*"))
 
 
-def start_upload(data_dir: Path, filename: str) -> tuple[str, Path]:
+def start_upload(data_dir: Path, filename: str, owner: str | None = None) -> tuple[str, Path]:
     """Reserve uploads/<id>/raw.<suffix>; the filename only picks the suffix and is display text."""
     suffix = Path(str(filename)).suffix.lower().lstrip(".")
     if suffix not in SUFFIXES:
@@ -293,7 +294,7 @@ def start_upload(data_dir: Path, filename: str) -> tuple[str, Path]:
     d = upload_dir(data_dir, upload_id)
     d.mkdir(parents=True)
     meta = {"filename": Path(str(filename)).name[:200], "created_at": datetime.now(UTC).isoformat(),
-            "source_id": None}  # fmt: skip
+            "source_id": None, **({"owner": owner} if owner else {})}  # fmt: skip
     _atomic(d / "meta.json", json.dumps(meta))
     return upload_id, d / f"raw.{suffix}"
 
@@ -313,19 +314,26 @@ def _check_mapping(mapping: dict) -> dict:
     return m
 
 
+def hosted_cap_mb(settings: Settings) -> int | None:
+    """Operator uncompressed cap for hosted uploads (~10x the upload cap, zip-bomb guard)."""
+    return settings.upload_max_mb * 10 if settings.mode == "hosted" else None
+
+
 def _write_folder(
-    d: Path, source_id: str, name: str, raw: Path, mapping: dict, geo_fixes: dict[str, str]
-) -> None:
+    d: Path, source_id: str, name: str, raw: Path, mapping: dict, geo_fixes: dict[str, str],
+    owner: str | None = None, max_mb: int | None = None,
+) -> None:  # fmt: skip
     d.mkdir(parents=True, exist_ok=True)
     man = {
         "id": source_id, "name": name, "kind": "file", "core_datasets": [DATASET],
         "licence": {"name": "Private upload", "url": "", "redistribute": "no", "attribution": name},
         "datasets": {DATASET: {"url": raw.resolve().as_uri()}},
-        "options": {"upload": True, "upload_id": raw.parent.name},
+        "options": {"upload": True, "upload_id": raw.parent.name, **({"owner": owner} if owner else {})},
     }  # fmt: skip
     Manifest.model_validate(man)
     _atomic(d / "manifest.yaml", yaml.safe_dump(man, sort_keys=False))
-    _atomic(d / "mapping.yaml", yaml.safe_dump({"datasets": {DATASET: {"title": name, **mapping}}}))
+    m = {"title": name, **mapping, **({"max_uncompressed_mb": max_mb} if max_mb else {})}
+    _atomic(d / "mapping.yaml", yaml.safe_dump({"datasets": {DATASET: m}}))
     geo = d / "geo_map.csv"
     if geo_fixes:
         buf = io.StringIO()
@@ -336,14 +344,22 @@ def _write_folder(
 
 
 def read_sample(
-    data_dir: Path, upload_id: str, *, sheet=None, skip_rows=0, encoding=None, member=None, n=50
+    data_dir: Path,
+    upload_id: str,
+    *,
+    sheet=None,
+    skip_rows=0,
+    encoding=None,
+    member=None,
+    n=50,
+    max_mb: int | None = None,
 ) -> tuple[list[str], list[list[str]]]:
     """Header and up to n rows, read through the same format code the ingest uses."""
     raw = _raw(upload_dir(data_dir, upload_id))
     m = {"skip_rows": int(skip_rows), "sheet": sheet, "encoding": encoding, "member": member}
     m = {k: v for k, v in m.items() if v not in (None, "")}
     with tempfile.TemporaryDirectory() as tmp:
-        _write_folder(Path(tmp), "up_sample", "sample", raw, m, {})
+        _write_folder(Path(tmp), "up_sample", "sample", raw, m, {}, max_mb=max_mb)
         conn = FileConnector(Manifest.load(Path(tmp) / "manifest.yaml"), Path(tmp))
         chunk = next(iter(conn.fetch(FetchRequest(DATASET), None)))  # type: ignore[arg-type]
         grid = list(islice(_grid(chunk, conn.mapping[DATASET]), n + 1))
@@ -355,7 +371,9 @@ def dry_run(settings: Settings, upload_id: str, mapping: dict, geo_fixes: dict[s
     m = _check_mapping(mapping)
     raw = _raw(upload_dir(settings.data_dir, upload_id))
     with tempfile.TemporaryDirectory() as tmp:
-        _write_folder(Path(tmp), "up_dryrun", "dry run", raw, m, geo_fixes)
+        _write_folder(
+            Path(tmp), "up_dryrun", "dry run", raw, m, geo_fixes, max_mb=hosted_cap_mb(settings)
+        )
         conn = FileConnector(Manifest.load(Path(tmp) / "manifest.yaml"), Path(tmp))
         chunk = next(iter(conn.fetch(FetchRequest(DATASET), None)))  # type: ignore[arg-type]
         t = conn.normalize(chunk)
@@ -389,14 +407,31 @@ def write_connector(
     if not sid:
         slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:30] or "data"
         taken = set(list_connectors(settings))
-        while (sid := f"up_{slug}_{secrets.token_hex(2)}") in taken:
+        # hosted: other owners' sources may not be restored yet (lazy hydrate), so `taken` cannot
+        # see them; a wider suffix makes a cross-owner collision negligible
+        nhex = 6 if meta.get("owner") else 2
+        while (sid := f"up_{slug}_{secrets.token_hex(nhex)}") in taken:
             pass
     if not (str(sid).startswith("up_") and _ID_RE.fullmatch(str(sid))):  # meta.json is on disk
         raise KeyError(f"invalid upload source id {sid!r}")
     with _busy(settings, sid):
         meta = _meta(d)  # KeyError if a delete removed the upload meanwhile
-        _write_folder(settings.data_dir / "user_connectors" / sid, sid, name, raw, m, geo_fixes)
-        _atomic(d / "meta.json", json.dumps({**meta, "source_id": sid}))
+        _write_folder(
+            settings.data_dir / "user_connectors" / sid,
+            sid,
+            name,
+            raw,
+            m,
+            geo_fixes,
+            meta.get("owner"),
+            hosted_cap_mb(settings),
+        )
+        _atomic(  # name/mapping/geo_fixes let a restart rebuild the connector (hydrate)
+            d / "meta.json",
+            json.dumps(
+                {**meta, "source_id": sid, "name": name, "mapping": m, "geo_fixes": geo_fixes}
+            ),
+        )
     _forget_http(sid)
     return sid
 
@@ -467,7 +502,7 @@ def ingest_upload(settings: Settings, source_id: str) -> dict:
     return {"source_id": source_id, "rows": rows, "series": series}
 
 
-def list_uploads(settings: Settings) -> list[dict]:
+def list_uploads(settings: Settings, owner: str | None = None) -> list[dict]:
     out = []
     cat = runner.open_catalog(settings)
     try:
@@ -475,6 +510,8 @@ def list_uploads(settings: Settings) -> list[dict]:
             if not _UID.fullmatch(d.name) or not (d / "meta.json").is_file():
                 continue
             meta = _meta(d)
+            if owner and meta.get("owner") != owner:
+                continue
             sid = meta.get("source_id")
             ds = (cat.get_dataset(sid, DATASET) if sid else None) or {}
             raw = next(d.glob("raw.*"), None)
@@ -506,3 +543,175 @@ def delete_upload(settings: Settings, source_id: str) -> None:
         shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(udir, ignore_errors=True)
     _forget_http(source_id)
+
+
+# ---- hosted: ownership, private object store (bucket = source of truth), display ---------------
+
+_OWNER = re.compile(r"[0-9a-f]{32}")
+
+
+def _prefix(owner: str, upload_id: str = "") -> str:
+    if not _OWNER.fullmatch(str(owner)):
+        raise KeyError("invalid owner")
+    return f"u/{owner}/" + (f"{upload_id}/" if upload_id else "")
+
+
+def source_upload_id(settings: Settings, source_id: str) -> str:
+    """Upload id behind an `up_` source id (KeyError if it is not an upload connector)."""
+    d = _connector_dir(settings, source_id)
+    return str(Manifest.load(d / "manifest.yaml").options.get("upload_id", ""))
+
+
+def check_owner(settings: Settings, owner: str, upload_or_source_id: str) -> str:
+    """Upload id of `upload_or_source_id` if `owner` owns it, else KeyError (never "forbidden")."""
+    if upload_or_source_id.startswith("up_"):
+        upload_id = source_upload_id(settings, upload_or_source_id)
+    else:
+        upload_id = upload_or_source_id
+    if _meta(upload_dir(settings.data_dir, upload_id)).get("owner") != owner:
+        raise KeyError(f"unknown upload {upload_or_source_id!r}")
+    return upload_id
+
+
+def display_name(settings: Settings, source_id: str) -> str | None:
+    """The original filename of an upload source (the dataset url is a local path: never show it)."""
+    try:
+        return _meta(upload_dir(settings.data_dir, source_upload_id(settings, source_id))).get(
+            "filename"
+        )
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def pending(settings: Settings, owner: str | None = None) -> list[tuple[Path, dict]]:
+    """Uploads not yet ingested (no source id), optionally only `owner`'s."""
+    out = []
+    for d in sorted((settings.data_dir / "uploads").glob("*")):
+        try:
+            meta = _meta(d)
+        except (KeyError, ValueError):
+            continue
+        if (
+            _UID.fullmatch(d.name)
+            and not meta.get("source_id")
+            and (owner is None or meta.get("owner") == owner)
+        ):
+            out.append((d, meta))
+    return out
+
+
+def sweep_pending(settings: Settings, max_age_s: float = 3600) -> None:
+    """Drop pending uploads older than `max_age_s` (they were never persisted)."""
+    now = datetime.now(UTC)
+    for d, meta in pending(settings):
+        try:
+            age = (now - datetime.fromisoformat(meta["created_at"])).total_seconds()
+        except (KeyError, ValueError):
+            age = max_age_s + 1
+        if age > max_age_s:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def persist(settings: Settings, store, upload_id: str) -> None:
+    """Copy an ingested upload (raw file, then meta.json) to the bucket; raises on store errors."""
+    d = upload_dir(settings.data_dir, upload_id)
+    meta, raw = _meta(d), _raw(d)
+    base = _prefix(meta["owner"], upload_id)
+    store.put(base + raw.name, raw)
+    store.put_bytes(base + "meta.json", json.dumps(meta).encode())  # last: marks it complete
+
+
+def forget(store, owner: str, upload_id: str) -> None:
+    """Delete everything stored for one upload."""
+    for key, _ in store.list(_prefix(owner, upload_id)):
+        store.delete(key)
+
+
+def is_persisted(store, owner: str, upload_id: str) -> bool:
+    """True if the bucket holds a complete copy (meta.json) of the upload."""
+    return any(k.endswith("/meta.json") for k, _ in store.list(_prefix(owner, upload_id)))
+
+
+def stored_usage(store, owner: str, skip_upload: str = "") -> tuple[int, int]:
+    """(bytes, upload count) in the bucket for `owner`, leaving out `skip_upload`."""
+    size, ids = 0, set()
+    for key, n in store.list(_prefix(owner)):
+        parts = key.split("/")
+        if len(parts) == 4 and parts[2] == skip_upload:
+            continue
+        size += n  # stray keys still count against the quota
+        if len(parts) == 4 and parts[3] == "meta.json":
+            ids.add(parts[2])
+    return size, len(ids)
+
+
+class _StoreFailed(Exception):
+    pass
+
+
+def _get(store, key: str, dest: Path) -> Path:
+    try:
+        return store.get(key, dest)
+    except (OSError, httpx.HTTPError) as e:
+        raise _StoreFailed from e
+
+
+def hydrate(settings: Settings, store, owner: str) -> int:
+    """Restore `owner`'s uploads from the bucket into data_dir (raw file, connector, ingest,
+    catalog). Everything read back is validated; a bad or failing upload is skipped. Returns the
+    number restored. Raises OSError if a bucket read failed (the rest are still restored)."""
+    by_id: dict[str, dict[str, str]] = {}
+    for key, _ in store.list(_prefix(owner)):
+        parts = key.split("/")
+        if len(parts) == 4 and parts[1] == owner and _UID.fullmatch(parts[2]):
+            by_id.setdefault(parts[2], {})["meta" if parts[3] == "meta.json" else "raw"] = key
+    done, store_failed = 0, False
+    for uid, keys in sorted(by_id.items()):
+        d = settings.data_dir / "uploads" / uid
+        if "meta" not in keys or "raw" not in keys or (d / "meta.json").exists():
+            continue
+        suffix = keys["raw"].rsplit(".", 1)[-1].lower()
+        sid = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                meta = json.loads(_get(store, keys["meta"], Path(tmp) / "m").read_text())
+                sid = meta.get("source_id")
+                if (
+                    meta.get("owner") != owner
+                    or suffix not in SUFFIXES
+                    or not (
+                        isinstance(sid, str) and sid.startswith("up_") and _ID_RE.fullmatch(sid)
+                    )
+                    or not isinstance(meta.get("mapping"), dict)
+                    or not isinstance(meta.get("geo_fixes"), dict)
+                ):
+                    continue
+                other = settings.data_dir / "user_connectors" / sid / "manifest.yaml"
+                if other.is_file() and Manifest.load(other).options.get("owner") != owner:
+                    continue  # that id belongs to someone else: never overwrite
+                geo_fixes = {str(k): str(v) for k, v in meta["geo_fixes"].items()}
+                _check_mapping(meta["mapping"])
+                d.mkdir(parents=True)
+                _get(store, keys["raw"], d / f"raw.{suffix}")
+                _atomic(d / "meta.json", json.dumps({
+                    "filename": str(meta.get("filename", ""))[:200],
+                    "created_at": str(meta.get("created_at", "")), "owner": owner,
+                    "source_id": sid,
+                }))  # fmt: skip
+                write_connector(
+                    settings, uid, meta["mapping"], geo_fixes, str(meta.get("name", ""))
+                )
+                ingest_upload(settings, sid)
+                done += 1
+        except Exception as e:  # noqa: BLE001 - one broken upload must not block the rest
+            store_failed |= isinstance(e, _StoreFailed)  # transient: retry on the next request
+            try:  # sid came from the bucket: only remove a connector this owner holds
+                mine = settings.data_dir / "user_connectors" / str(sid) / "manifest.yaml"
+                if sid and Manifest.load(mine).options.get("owner") == owner:
+                    delete_upload(settings, sid)
+            except Exception:  # noqa: BLE001, S110 - best effort; the raw folder goes below
+                pass
+            shutil.rmtree(d, ignore_errors=True)
+    if store_failed:  # the caller must not mark this owner hydrated; restored ones are kept
+        raise OSError("object store error during restore")
+    return done

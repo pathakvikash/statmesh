@@ -106,7 +106,9 @@ class HttpClient:
         catalog: Catalog | None = None,
         *,
         transport: httpx.BaseTransport | None = None,
+        check_host: Callable[[str], None] | None = None,
     ):
+        self._check_host = check_host  # called with every redirect target's host; raises to refuse
         self.manifest = manifest
         self.settings = settings
         self.key: str | None = os.environ.get(manifest.key_env) if manifest.key_env else None
@@ -259,6 +261,8 @@ class HttpClient:
                 return resp
             resp.close()
             nxt = req.url.join(loc)
+            if self._check_host:
+                self._check_host(nxt.host)
             if (nxt.scheme, nxt.host, nxt.port) != (req.url.scheme, req.url.host, req.url.port):
                 hdrs = {
                     k: v

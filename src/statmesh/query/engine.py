@@ -157,7 +157,10 @@ class QueryEngine:
                 return can_serve(_lic(r), "hosted", owner=o)
 
             ser_ok = [serv(r) for r in raw["series"]]
-            denied = [r["series_key"] for r, k in zip(raw["series"], ser_ok, strict=True) if not k]
+            # an owner engine only has its own datasets' files, so there is nothing to deny
+            denied = [] if self.owner is not None else [
+                r["series_key"] for r, k in zip(raw["series"], ser_ok, strict=True) if not k
+            ]  # fmt: skip
             ds_in = {
                 (r["source_id"], r["dataset_id"])
                 for r, k in zip(raw["series"], ser_ok, strict=True)
