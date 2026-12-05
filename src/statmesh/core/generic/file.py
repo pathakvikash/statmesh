@@ -1,4 +1,4 @@
-"""Generic file connector: CSV / XLSX / ZIP (containing either) / gzip CSV at
+"""Generic file connector: CSV / TSV / JSON(L) / Parquet / XLSX / ZIP (containing any) / gzip CSV at
 `manifest.datasets.<id>.url`, turned into observations by `mapping.yaml` in the connector folder.
 URLs may be `file://` paths (self-hosted only; refused when STATMESH_MODE=hosted).
 
@@ -12,8 +12,11 @@ mapping.yaml, one entry per dataset id (all keys optional unless marked)::
     datasets:
       pop:
         title: Population            # catalog title (default: id)
-        format: csv | xlsx | zip | gz  # default: from the url suffix (gz = gzip-compressed CSV)
-        member: data.csv             # zip: file inside (default: first .csv/.xlsx)
+        format: csv | tsv | json | parquet | xlsx | zip | gz  # default: from the url suffix
+                                     #   (gz = gzip CSV; json = array of records or JSON Lines;
+                                     #   tab/jsonl/ndjson suffixes are aliases)
+        delimiter: ","               # csv/tsv (default "," ; "\t" for tsv)
+        member: data.csv             # zip: file inside (default: first csv/tsv/json/parquet/xlsx)
         sheet: Sheet1                # xlsx (default: first sheet)
         skip_rows: 0                 # rows above the header row
         encoding: utf-8-sig          # csv
@@ -59,9 +62,12 @@ import csv
 import gzip
 import io
 import itertools
+import json
+import logging
 import os
 import tempfile
 import zipfile
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -71,6 +77,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 import pyarrow as pa
+import pyarrow.parquet as pq
 import yaml
 
 from statmesh.core.geo import load_geo_map, to_geo
@@ -87,7 +94,20 @@ from statmesh.core.periods import parse_period
 from statmesh.core.schema import OBS_SCHEMA
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+TSV = "text/tab-separated-values"
+JSON = "application/json"  # a JSON array of records, or JSON Lines
+PARQUET = "application/vnd.apache.parquet"
+# _MEDIA stays csv/xlsx: CKAN resource picking and the default zip member rely on it, and a JSON
+# or parquet resource listed first must not displace the CSV. _FORMATS is everything we can read.
 _MEDIA = {"csv": "text/csv", "xlsx": XLSX}
+_FORMATS = {**_MEDIA, "tsv": TSV, "json": JSON, "parquet": PARQUET}
+_ALIAS = {"tab": "tsv", "jsonl": "json", "ndjson": "json"}
+_INMEM = {
+    "xlsx",
+    "json",
+    "parquet",
+}  # read in memory: `max_uncompressed_mb` (500) cap, not the stream cap
+log = logging.getLogger(__name__)
 ZIP = "application/zip"
 GZ = "application/gzip"  # gzip-compressed CSV; only ever a chunk's media type, never a zip member
 _PERIOD_FMT = {"A": "%Y", "M": "%Y-%m", "D": "%Y-%m-%d"}
@@ -124,7 +144,8 @@ def _check_zip(z: zipfile.ZipFile, cap: int) -> None:
 
 
 def _suffix(name: str) -> str:
-    return Path(urlsplit(name).path).suffix.lower().lstrip(".")
+    s = Path(urlsplit(name).path).suffix.lower().lstrip(".")
+    return _ALIAS.get(s, s)
 
 
 def _cell(v) -> str:
@@ -140,12 +161,22 @@ def _cell(v) -> str:
 
 
 def _member(z: zipfile.ZipFile, m: dict, url: str = "") -> str:
+    files = [n for n in z.namelist() if not n.endswith("/")]
     name = m.get("member") or next(
-        (n for n in z.namelist() if _suffix(n) in _MEDIA and not n.endswith("/")), ""
+        (n for kinds in (_MEDIA, _FORMATS) for n in files if _suffix(n) in kinds), ""
     )
     if not name:
-        raise ValueError(f"{url}: no .csv or .xlsx inside the zip; set `member`")
+        raise ValueError(f"{url}: no csv/tsv/json/parquet/xlsx inside the zip; set `member`")
     return name
+
+
+def _parquet_rows(pf, cap: int) -> Iterable[list[str]]:
+    n = 0
+    for b in pf.iter_batches(batch_size=1024):
+        n += b.nbytes
+        if n > cap:
+            raise ValueError(f"parquet file unpacks to more than {cap >> 20} MB; refusing")
+        yield from ([_cell(v) for v in r] for r in zip(*(c.to_pylist() for c in b.columns)))
 
 
 def _grid(chunk: RawChunk, m: dict) -> Iterable[list[str]]:
@@ -155,12 +186,11 @@ def _grid(chunk: RawChunk, m: dict) -> Iterable[list[str]]:
         if media == ZIP:
             z = stack.enter_context(zipfile.ZipFile(io.BytesIO(data)))
             name = _member(z, m, chunk.url)
-            media = XLSX if _suffix(name) == "xlsx" else "text/csv"
-            if media == XLSX:
-                _check_zip(z, _cap(m))
+            media = _FORMATS.get(_suffix(name), "text/csv")
+            _check_zip(z, _cap(m) if _suffix(name) in _INMEM else _cap(m, MAX_STREAM_MB))
+            if media in (XLSX, PARQUET):
                 data = z.read(name)
             else:
-                _check_zip(z, _cap(m, MAX_STREAM_MB))
                 src = stack.enter_context(z.open(name))
         if media == XLSX:
             import openpyxl
@@ -170,6 +200,25 @@ def _grid(chunk: RawChunk, m: dict) -> Iterable[list[str]]:
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
             ws = wb[m["sheet"]] if m.get("sheet") else wb.worksheets[0]
             rows = ([_cell(c) for c in r] for r in ws.iter_rows(values_only=True))
+        elif media == PARQUET:
+            pf = pq.ParquetFile(io.BytesIO(data))
+            md = pf.metadata  # uncompressed sizes come from the (untrusted) footer: check it, then
+            # count decoded batch bytes too, since dictionary-encoded columns expand past it
+            if sum(md.row_group(i).total_byte_size for i in range(md.num_row_groups)) > _cap(m):
+                raise ValueError(f"parquet file unpacks to more than {_cap(m) >> 20} MB; refusing")
+            rows = itertools.chain([pf.schema_arrow.names], _parquet_rows(pf, _cap(m)))
+        elif media == JSON:
+            if chunk.media_type != ZIP:
+                src = io.BytesIO(data)
+            text = io.TextIOWrapper(
+                io.BufferedReader(_Capped(src, _cap(m))), encoding=m.get("encoding", "utf-8-sig")
+            )
+            body = text.read()
+            recs = json.loads(body) if body.lstrip().startswith("[") else [json.loads(x) for x in body.splitlines() if x.strip()]  # fmt: skip
+            if not all(isinstance(r, dict) for r in recs):
+                raise ValueError("json must be an array of objects or JSON Lines of objects")
+            head = list(dict.fromkeys(k for r in recs for k in r))
+            rows = itertools.chain([head], ([_cell(r.get(k)) for k in head] for r in recs))
         else:
             if media == GZ:  # decompressed bytes count toward the stream cap (gzip-bomb guard)
                 src = stack.enter_context(gzip.open(io.BytesIO(data)))
@@ -177,7 +226,8 @@ def _grid(chunk: RawChunk, m: dict) -> Iterable[list[str]]:
                 src = io.BytesIO(data)
             capped = io.BufferedReader(_Capped(src, _cap(m, MAX_STREAM_MB)))
             text = io.TextIOWrapper(capped, encoding=m.get("encoding", "utf-8-sig"), newline="")
-            rows = ([c.strip() for c in r] for r in csv.reader(text))
+            delim = m.get("delimiter", "\t" if media == TSV else ",")
+            rows = ([c.strip() for c in r] for r in csv.reader(text, delimiter=delim))
         yield from itertools.islice(rows, skip, None)
 
 
@@ -236,6 +286,7 @@ class FileConnector:
         raw = yaml.safe_load((self.dir / "mapping.yaml").read_text()) or {}
         self.mapping: dict[str, dict] = raw.get("datasets", {})
         self.geo_map = load_geo_map(self.dir)
+        self.last_report: dict = {}
 
     def _map(self, dataset_id: str) -> dict:
         try:
@@ -285,8 +336,9 @@ class FileConnector:
         local = urlsplit(url).scheme == "file"
         if not local and not self._robots_ok(url, http):
             raise PermissionError(f"robots.txt disallows {url}")
-        name, fmt = m.get("member") or url, m.get("format", _suffix(url))
-        cap = _cap(m) if fmt == "xlsx" else _cap(m, MAX_STREAM_MB)
+        name = m.get("member") or url
+        fmt = _ALIAS.get(f := m.get("format", _suffix(url)), f)
+        cap = _cap(m) if fmt in _INMEM else _cap(m, MAX_STREAM_MB)
         with tempfile.TemporaryDirectory() as tmp:  # streamed to disk with a byte cap
             path = (
                 _local_file(url, cap)
@@ -296,20 +348,21 @@ class FileConnector:
             if fmt == "zip":
                 with zipfile.ZipFile(path) as z:
                     name = _member(z, m, url)
-                    _check_zip(z, _cap(m) if _suffix(name) == "xlsx" else _cap(m, MAX_STREAM_MB))
+                    _check_zip(z, _cap(m) if _suffix(name) in _INMEM else _cap(m, MAX_STREAM_MB))
             content = path.read_bytes()  # the raw chunk is bytes
         if fmt == "zip":
             media = ZIP  # normalize streams the member out of the zip
         else:
-            fmt = m.get("format") if m.get("format") in (*_MEDIA, "gz") else _suffix(name)
+            f = _ALIAS.get(m.get("format"), m.get("format"))
+            fmt = f if f in (*_FORMATS, "gz") else _suffix(name)
             if fmt == "gz":
                 media = GZ  # normalize gunzips it while streaming
-            elif fmt in _MEDIA:
-                media = _MEDIA[fmt]
+            elif fmt in _FORMATS:
+                media = _FORMATS[fmt]
             else:
                 raise ValueError(
-                    f"{url}: cannot tell the file format (no .csv/.xlsx/.zip/.gz suffix); "
-                    "set `format: csv | xlsx | zip | gz` in mapping.yaml"
+                    f"{url}: cannot tell the file format (no known suffix); "
+                    "set `format: csv | tsv | json | parquet | xlsx | zip | gz` in mapping.yaml"
                 )
         yield RawChunk(
             source_id=self.manifest.id,
@@ -341,22 +394,27 @@ class FileConnector:
         need = [m["period"], *([] if "geo_const" in m else [m["geo"]]),
                 *(melt or [m["value"], *ind_cols])]  # fmt: skip
         head: list[str] | None = None
-        checked, skipped = False, 0
+        checked, skipped, rows_in = False, 0, 0
+        reasons: Counter = Counter()
+        unmapped: Counter = Counter()
         for cells in _grid(chunk, m):
             if head is None:
                 head = cells
                 continue
             if not any(cells):
                 continue
+            rows_in += 1
             if not checked:  # header check happens at the first data row (header-only = 0 rows)
                 checked = True
                 if gone := [c for c in [*need, *titles, *keep] if c not in head]:
                     raise ValueError(f"{chunk.dataset_id}: columns {gone} not in header {head}")
             row = dict(zip(head, cells, strict=False))
             if any(row.get(c) not in ok for c, ok in keep.items()):
+                reasons["filtered_by_where"] += 1
                 continue
             if any(c not in row for c in need):  # footer / notes row
                 skipped += 1
+                reasons["short_row"] += 1
                 continue
             try:
                 geo = to_geo(
@@ -365,7 +423,10 @@ class FileConnector:
                 start, end, freq = self._period(row[m["period"]], m)
             except ValueError:  # unparseable period: not a data row
                 skipped += 1
+                reasons["unparseable_period"] += 1
                 continue
+            if geo.startswith("unmapped:"):
+                unmapped[geo[9:]] += 1
             dims = {c: row[c] for c in m.get("dims", [])}
             if melt:
                 points = [(i, row[c]) for c, i in melt.items()]
@@ -400,6 +461,12 @@ class FileConnector:
                 cols["obs_status"].append(status or (None if v is not None else "missing"))
                 cols["retrieved_at"].append(chunk.retrieved_at)
                 cols["vintage"].append(None)
+        n = sum(reasons.values())  # last_report is per normalize call (one chunk per fetch)
+        self.last_report = {"rows_in": rows_in, "rows_out": len(cols["series_id"]), "skipped": n,
+                            "skip_reasons": dict(reasons), "unmapped": dict(unmapped)}  # fmt: skip
+        if n or unmapped:
+            log.info("%s: skipped %d rows; unmapped: %s", chunk.dataset_id, n,
+                     ", ".join(f"{k}={v}" for k, v in unmapped.items()) or "none")  # fmt: skip
         if skipped and not cols["series_id"]:
             raise ValueError(f"{chunk.dataset_id}: all {skipped} rows were malformed")
         return pa.table(cols, schema=OBS_SCHEMA)
