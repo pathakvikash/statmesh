@@ -85,8 +85,11 @@ def _q(s: str) -> str:
 
 
 class QueryEngine:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, owner: str | None = None):
+        """`owner` set: a private engine over that owner's uploaded sources only (exact
+        allowed_paths, viewer memory). None: the public engine; hosted mode drops owned sources."""
         self.settings = settings
+        self.owner = owner
         self.storage = Storage(settings.data_dir)
         self.catalog = Catalog(self.storage.abs("catalog.sqlite"))
         self._lock = threading.RLock()
@@ -123,7 +126,9 @@ class QueryEngine:
         return self._mf[1]
 
     def _build(self) -> duckdb.DuckDBPyConnection:
-        st, cat, hosted = self.storage, self.catalog, self.settings.mode == "hosted"
+        st, cat = self.storage, self.catalog
+        hosted = self.settings.mode == "hosted" or self.owner is not None
+        own = cat.licence_index().owner
         con = duckdb.connect()
         con.execute("SET GLOBAL TimeZone='UTC'")  # plain SET does not reach cursors
         con.execute("SET autoload_known_extensions=false")
@@ -144,7 +149,13 @@ class QueryEngine:
         denied: list[str] = []  # series_keys not servable (hosted), inside served datasets
         src_ok: set[str] | None = None
         if hosted:
-            serv = lambda r: can_serve(_lic(r), "hosted")
+
+            def serv(r: dict) -> bool:
+                o = own(r.get("source_id") or r["id"])
+                if self.owner is not None:
+                    return o == self.owner
+                return can_serve(_lic(r), "hosted", owner=o)
+
             ser_ok = [serv(r) for r in raw["series"]]
             denied = [r["series_key"] for r, k in zip(raw["series"], ser_ok, strict=True) if not k]
             ds_in = {
@@ -270,7 +281,12 @@ class QueryEngine:
             con.execute(f"SET allowed_directories=[{','.join(_q(str(d)) for d in dirs)}]")
         con.execute("SET parquet_metadata_cache=true")  # keyed by file mtime: new parts are seen
         con.execute("SET enable_external_access=false")
-        con.execute(f"SET memory_limit={_q(self.settings.duckdb_memory_limit)}")
+        mem = (
+            self.settings.duckdb_memory_limit
+            if self.owner is None
+            else (self.settings.viewer_duckdb_memory)
+        )
+        con.execute(f"SET memory_limit={_q(mem)}")
         con.execute("SET lock_configuration=true")
         return con
 
@@ -454,7 +470,9 @@ class QueryEngine:
         self, sql: str, columns: list[str], rows: list[list[Any]]
     ) -> tuple[list[Citation], str | None]:
         with self._lock:
-            return cit.citations_for(self.catalog, self.settings.mode, sql, columns, rows)
+            return cit.citations_for(
+                self.catalog, self.settings.mode, sql, columns, rows, viewer=self.owner
+            )
 
 
 def _lic(r: dict) -> Licence:

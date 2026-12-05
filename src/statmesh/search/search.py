@@ -10,7 +10,7 @@ from weakref import WeakKeyDictionary
 
 import yaml
 
-from statmesh.core.catalog import Catalog
+from statmesh.core.catalog import Catalog, upload_filter
 from statmesh.core.geo import find_geos_in_text, geo_name, group_members
 from statmesh.search.topics import TAXONOMY, check_topics, classify
 
@@ -279,7 +279,7 @@ def series_topics(title: str, info: dict | None) -> list[str]:
     return [t for t in TAXONOMY if t in mt or t in found]
 
 
-def _recent(catalog: Catalog, sources, freq, geo, limit) -> list[dict]:
+def _recent(catalog: Catalog, sources, freq, geo, limit, uploads=None) -> list[dict]:
     """Series rows (fts row shape) newest dataset first; used when q is empty."""
     sql = (
         "SELECT s.series_key, s.source_id, s.title, 0.0 AS score, s.dataset_id, s.indicator_id, "
@@ -290,6 +290,7 @@ def _recent(catalog: Catalog, sources, freq, geo, limit) -> list[dict]:
     if sources:
         sql += f" AND s.source_id IN ({','.join('?' * len(sources))})"
         args += sources
+    sql, args = upload_filter(sql, args, "s.source_id", uploads)
     if freq:
         sql += " AND (s.freq IS NULL OR s.freq = ?)"
         args.append(freq)
@@ -312,6 +313,7 @@ def search(
     pool: int | None = None,
     listing: bool = False,
     offset: int = 0,
+    uploads: list[str] | None = None,
 ) -> list[dict]:
     """Catalog.fts rows (series_key, source_id, title, score, ...) plus `series_id`.
 
@@ -322,11 +324,12 @@ def search(
     `limit`). With `listing`, an empty `q` lists series newest first instead of returning nothing.
     `pool` = candidates fetched before keep/refine (default SEARCH_POOL, the same for every page).
     `offset` skips that many hits of the filtered order and only slices the pool.
+    `uploads` (hosted): the only upload sources searched (Catalog.fts), None = no filter.
     """
     sources = [source] if isinstance(source, str) else list(source or [])
     pool = pool or SEARCH_POOL
     if not q.strip():
-        rows = _recent(catalog, sources, freq, geo, pool) if listing else []
+        rows = _recent(catalog, sources, freq, geo, pool, uploads) if listing else []
     else:
         geos, rest = detect_geos(q)
         geo = geo or (geos[0] if len(geos) == 1 else None)
@@ -339,7 +342,11 @@ def search(
 
         def fts(cs: list[list[str]], relaxed: bool = False) -> list[dict]:
             m = build_match(cs, relaxed)
-            return catalog.fts(m, sources=sources, freq=freq, geo=geo, limit=pool) if m else []
+            return (
+                catalog.fts(m, sources=sources, freq=freq, geo=geo, limit=pool, uploads=uploads)
+                if m
+                else []
+            )
 
         # All concepts (AND). When that finds something, every "all but one" AND is added too, so
         # a question word the titles never use ("how fast has the population *grown*") cannot hide the

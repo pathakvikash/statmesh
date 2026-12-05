@@ -356,3 +356,29 @@ def test_list_sources_hosted_constant_queries(tmp_path, n_sources):
         f"s{i}": i % 2 for i in range(n_sources)
     }
     assert len(calls) == 3  # datasets rows + 2 GROUP BY, whatever the source count
+
+
+def test_owner_engine_cannot_read_other_owners_parquet(tmp_path):
+    from statmesh.core.models import Manifest as M
+
+    cat = Catalog(tmp_path / "catalog.sqlite")
+    st = Storage(tmp_path)
+    for sid, o in (("up_a", "a" * 32), ("up_b", "b" * 32)):
+        cat.upsert_source(M(id=sid, name=sid, kind="custom", licence=NO, options={"owner": o}))
+        cat.upsert_discovery(
+            sid, [DatasetMeta(sid, "D", "d", NO, series=(SeriesMeta("X", "x"),))], core=[]
+        )
+        cat.set_dataset_status(sid, "D", "ingested")
+        with st.update_manifest() as m:
+            m["obs"][f"{sid}/D"] = st.write_parts(
+                obs_table(sid, "D", "X", ["IND"]), f"obs/{sid}/D", "r1"
+            )
+    cat.close()
+    e = QueryEngine(Settings(data_dir=tmp_path, mode="hosted"), owner="a" * 32)
+    mine = next((tmp_path / "obs" / "up_a" / "D").glob("*.parquet"))
+    theirs = next((tmp_path / "obs" / "up_b" / "D").glob("*.parquet"))
+    assert e._run(f"SELECT count(*) FROM read_parquet('{mine}')", None, 10)[1] == [[3]]
+    with pytest.raises(QueryError):  # engine layer alone, bypassing sqlsafe
+        e._run(f"SELECT count(*) FROM read_parquet('{theirs}')", None, 10)
+    with pytest.raises(QueryError):
+        e._run(f"SELECT count(*) FROM read_parquet('{tmp_path}/obs/up_b/D/*.parquet')", None, 10)

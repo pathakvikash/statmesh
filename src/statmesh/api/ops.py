@@ -73,7 +73,8 @@ def readiness(settings: Settings) -> tuple[bool, dict]:
     try:
         c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
         try:
-            n = c.execute("SELECT count(*) FROM sources").fetchone()[0]
+            hide = " WHERE id NOT LIKE 'up\\_%' ESCAPE '\\'" if settings.mode == "hosted" else ""
+            n = c.execute("SELECT count(*) FROM sources" + hide).fetchone()[0]  # no upload signal
         finally:
             c.close()
     except sqlite3.Error as e:

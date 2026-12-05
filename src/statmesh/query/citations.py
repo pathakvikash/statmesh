@@ -51,7 +51,12 @@ def _cite(cat: Catalog, source_id: str, dataset_id: str, key: str | None) -> Cit
 
 
 def citations_for(
-    cat: Catalog, mode: str, sql: str, columns: list[str], rows: list[list[Any]]
+    cat: Catalog,
+    mode: str,
+    sql: str,
+    columns: list[str],
+    rows: list[list[Any]],
+    viewer: str | None = None,
 ) -> tuple[list[Citation], str | None]:
     """Series ids in cells and SQL literals, source_id/dataset_id columns, source-id literals."""
     series: set[str] = set()  # series keys
@@ -116,5 +121,6 @@ def citations_for(
         for c in out:
             if c and (c.source_id, c.dataset_id) in seen:
                 c.retrieved_at = seen[(c.source_id, c.dataset_id)]
-    out = [c for c in out if c and can_serve(c, mode)]
+    own = cat.licence_index().owner
+    out = [c for c in out if c and can_serve(c, mode, owner=own(c.source_id), viewer=viewer)]
     return out, (None if out else NO_SOURCE_WARNING)

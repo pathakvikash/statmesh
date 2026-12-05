@@ -102,6 +102,15 @@ def _lic(lic: Licence | None, parent: Licence | None) -> tuple[Any, Any, Any, An
 TRUNCATED = "truncated: the connector dropped rows at max_rows; results are incomplete"
 
 
+def upload_filter(sql: str, args: list, col: str, uploads: list[str] | None) -> tuple[str, list]:
+    """`uploads` not None (hosted): upload sources (`up_` ids) other than these are left out of
+    the query, so another user's uploads never take a slot of a capped search pool."""
+    if uploads is None:
+        return sql, args
+    mine = f" OR {col} IN ({','.join('?' * len(uploads))})" if uploads else ""
+    return sql + f" AND ({col} NOT LIKE 'up\\_%' ESCAPE '\\'{mine})", [*args, *uploads]
+
+
 class LicenceIndex:
     """series > dataset > source licence resolution without per-key queries. Immutable."""
 
@@ -550,6 +559,7 @@ class Catalog:
         freq: str | None = None,
         geo: str | None = None,
         limit: int = 10,
+        uploads: list[str] | None = None,
     ) -> list[dict]:
         """Raw FTS5 MATCH ordered by bm25 (weights title 10, description 2, synonyms 5).
 
@@ -569,6 +579,7 @@ class Catalog:
         if sources:
             sql += f" AND series_fts.source_id IN ({','.join('?' * len(sources))})"
             args += sources
+        sql, args = upload_filter(sql, args, "series_fts.source_id", uploads)
         if freq:
             sql += " AND (s.freq IS NULL OR s.freq = ?)"
             args.append(freq)

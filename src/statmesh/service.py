@@ -12,6 +12,7 @@ import shutil
 import socket
 import threading
 import zipfile
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -65,6 +66,8 @@ _SUBNAT = re.compile(
 )  # ISO 3166-2 states: census, bea, eia, datacommons, mospi
 _lock = threading.Lock()
 _engine_: QueryEngine | None = None
+_owner_engines: OrderedDict[str, QueryEngine] = OrderedDict()  # viewer id -> engine, LRU of 4
+OWNER_ENGINES = 4
 _http_for = get_http  # (source_id, settings, catalog) -> HttpClient; tests and the bench swap it
 
 
@@ -76,6 +79,7 @@ def configure(settings: Settings | None = None, http_for=get_http) -> QueryEngin
         _http_for = http_for
         if _engine_:
             _engine_.close()
+        _owner_engines.clear()  # ponytail: evicted engines are not closed (a reader may hold one)
         _engine_ = QueryEngine(settings or Settings.from_env())
         return _engine_
 
@@ -84,6 +88,43 @@ def _engine() -> QueryEngine:
     with _lock:
         eng = _engine_
     return eng or configure()
+
+
+def _owner_engine(viewer: str) -> QueryEngine:
+    """Private engine over `viewer`'s uploads (`viewer` is the verified owner id)."""
+    base = _engine()
+    with _lock:
+        eng = _owner_engines.pop(viewer, None) or QueryEngine(base.settings, owner=viewer)
+        _owner_engines[viewer] = eng
+        while len(_owner_engines) > OWNER_ENGINES:
+            _owner_engines.popitem(last=False)
+        return eng
+
+
+def _engine_for(series_id: str, viewer: str | None = None) -> QueryEngine:
+    """The owner's engine when `series_id` belongs to `viewer`, else the public engine."""
+    eng = _engine()
+    src = series_id.split(":", 1)[0]
+    if viewer is not None and eng.catalog.licence_index().owner(src) == viewer:
+        return _owner_engine(viewer)
+    return eng
+
+
+def _ok(eng: QueryEngine, key: str, viewer: str | None = None) -> bool:
+    """May `viewer` (None = anonymous) read series/dataset key `src:ds[:ind]` through `eng`?"""
+    ix = eng.catalog.licence_index()
+    return can_serve(
+        ix.licence(key), eng.settings.mode, owner=ix.owner(key.split(":", 1)[0]), viewer=viewer
+    )
+
+
+def _uploads(eng: QueryEngine, viewer: str | None = None) -> list[str] | None:
+    """Upload sources a search may scan: hosted -> only `viewer`'s; self-host -> None (all)."""
+    if eng.settings.mode != "hosted":
+        return None
+    return sorted(
+        s for s, o in eng.catalog.licence_index()._owners.items() if viewer and o == viewer
+    )
 
 
 def _j(v: Any) -> Any:
@@ -216,13 +257,15 @@ def _cites(eng: QueryEngine, sql: str, cols: list[str], rows: list[list[Any]]):
     return eng.citations(sql, cols, rows)[0]
 
 
-def _hit(eng: QueryEngine, series_id: str, key: str, row: dict, score: float) -> SeriesHit | None:
+def _hit(
+    eng: QueryEngine, series_id: str, key: str, row: dict, score: float, viewer: str | None = None
+) -> SeriesHit | None:
     # row may carry `topics` (see _annotate); start_date/end_date are observed coverage when known
     cat = eng.catalog
     src, ds = key.split(":")[:2]
     ix = cat.licence_index()
     lic = ix.licence(key)
-    if not can_serve(lic, eng.settings.mode):
+    if not _ok(eng, key, viewer):
         return None
     parts = series_id.split(":", 3)
     return SeriesHit(
@@ -294,9 +337,15 @@ def _memo(eng: QueryEngine, name: str, args: tuple, build):
     )
 
 
-def _coverage(eng: QueryEngine, rows: list[dict]) -> None:
+def _coverage(eng: QueryEngine, rows: list[dict], viewer: str | None = None) -> None:
     """Replace start_date/end_date of series rows by observed min/max where observations exist
-    (one batched query). Idempotent."""
+    (one batched query). Idempotent. Rows of `viewer`'s own sources go to their owner engine."""
+    if viewer is not None:
+        own = eng.catalog.licence_index().owner
+        mine = [r for r in rows if own(r.get("source_id") or "") == viewer]
+        if mine:
+            _coverage(_owner_engine(viewer), mine)
+            rows = [r for r in rows if not any(r is m for m in mine)]
     todo = [r for r in rows if r.get("dataset_id") and "_cov" not in r]
     for r in todo:
         r["_cov"] = True
@@ -351,6 +400,7 @@ def search_series(
     limit: int = 10,
     offset: int = 0,
     _log_gaps: bool = True,  # bench passes False: its misses are not user demand
+    viewer: str | None = None,  # verified owner id: also finds that owner's uploads
 ) -> SearchResult:
     """Search series. All filters combine (AND); `source` and `topic` take several values
     (any-of). `q` may be empty when at least one filter is set: newest-updated series first.
@@ -395,7 +445,7 @@ def search_series(
             rows = [r for r in rows
                     if (info.get(tuple(r["series_key"].split(":")[:2])) or {}).get("updated", "")[:10] >= since]  # fmt: skip
         if start_year or end_year:
-            _coverage(eng, rows)
+            _coverage(eng, rows, viewer)
             known = [r for r in rows if r.get("start_date") or r.get("end_date")]
             unknown = [r for r in rows if not (r.get("start_date") or r.get("end_date"))]
             known = [r for r in known
@@ -406,17 +456,20 @@ def search_series(
 
     rows = search(  # one extra row tells whether a next page exists
         cat, sq, geo=geo, freq=freq, source=sources, limit=limit + 1, offset=offset,
-        keep=lambda r: can_serve(lic.licence(r["series_key"]), eng.settings.mode)
+        keep=lambda r: _ok(eng, r["series_key"], viewer)
         and (len(geos) < 2 or all(g in (r.get("geos") or g).split() for g in geos))
         and (eng.settings.ondemand or _servable_offline(eng, cat, r["series_key"])),
         refine=refine if strict else None,
         listing=True,  # pool defaults to SEARCH_POOL for every page
+        uploads=_uploads(eng, viewer),
     )  # fmt: skip
     # ponytail: filters apply to the first SEARCH_POOL candidates; a stricter index if that bites
     more = len(rows) > limit and offset + limit < SEARCH_POOL
     rows = rows[:limit]
-    _coverage(eng, annotate(rows))
-    hits = [h for r in rows if (h := _hit(eng, r["series_id"], r["series_key"], r, r["score"]))]
+    _coverage(eng, annotate(rows), viewer)
+    hits = [
+        h for r in rows if (h := _hit(eng, r["series_id"], r["series_key"], r, r["score"], viewer))
+    ]
     if (
         _log_gaps
         and not hits
@@ -444,28 +497,28 @@ def top_gaps(limit: int = 50, since_days: int | None = None) -> list[dict]:
     return gaps.top(_engine().settings, limit, since_days)
 
 
-def _series(eng: QueryEngine, series_id: str) -> tuple[str, dict]:
+def _series(eng: QueryEngine, series_id: str, viewer: str | None = None) -> tuple[str, dict]:
     parts = series_id.split(":", 3)
     key = ":".join(parts[:3])
     s = eng.catalog.get_series(key) if len(parts) >= 3 else None
-    if not s or not can_serve(eng.catalog.licence_for(key), eng.settings.mode):
+    if not s or not _ok(eng, key, viewer):
         raise KeyError(series_id)
     return key, s
 
 
-def series_freq(series_id: str) -> str | None:
+def series_freq(series_id: str, viewer: str | None = None) -> str | None:
     """Catalog frequency of a series (A S Q M W D), None when unknown."""
-    return _series(_engine(), series_id)[1].get("freq")
+    return _series(_engine(), series_id, viewer)[1].get("freq")
 
 
-def describe_series(series_id: str) -> SeriesDetail:
-    eng = _engine()
-    key, s = _series(eng, series_id)
+def describe_series(series_id: str, viewer: str | None = None) -> SeriesDetail:
+    eng = _engine_for(series_id, viewer)
+    key, s = _series(eng, series_id, viewer)
     s["topics"] = series_topics(
         s["title"], dataset_info(eng.catalog).get((s["source_id"], s["dataset_id"]))
     )
     _coverage(eng, [s])
-    hit = _hit(eng, series_id, key, s, 0.0)
+    hit = _hit(eng, series_id, key, s, 0.0, viewer)
     assert hit
     cat = eng.catalog
     ds = cat.get_dataset(s["source_id"], s["dataset_id"]) or {}
@@ -504,17 +557,16 @@ def related_series(series_id: str, geo: str | None = None, limit: int = 8) -> Re
             (s["source_id"], s["dataset_id"]),
         )
     }
-    lic = cat.licence_index()
     for q in [s["title"], *mine]:
         for r in search(
-            cat, q, limit=30,
-            keep=lambda r: can_serve(lic.licence(r["series_key"]), eng.settings.mode),
+            cat, q, limit=30, uploads=_uploads(eng),
+            keep=lambda r: _ok(eng, r["series_key"]),
         ):  # fmt: skip
             if r["series_key"].count(":") == 2:
                 cands.setdefault(r["series_key"], cat.get_series(r["series_key"]) or r)
     scored = []
     for k, r in cands.items():
-        if k == key or not can_serve(lic.licence(k), eng.settings.mode):
+        if k == key or not _ok(eng, k):
             continue
         r["topics"] = series_topics(r["title"], info.get((r["source_id"], r["dataset_id"])))
         shared = [t for t in mine if t in r["topics"]]
@@ -597,7 +649,7 @@ def _has_rows(eng: QueryEngine, series_id: str) -> bool:
     return bool(eng._run(f"SELECT 1 FROM _obs_ingested WHERE {w} LIMIT 1", p, 1)[1])
 
 
-def _prepare(eng, series_id, start, end, geo, filters):
+def _prepare(eng, series_id, start, end, geo, filters, viewer=None):
     """Validation, licence gate and on-demand fetch shared by get_observations and
     stream_observations. -> (status, retry, start, end, remote, filters, empty); status "ok" = read.
     `empty`: an on-demand fetch ran and the source returned nothing (fetch_on_demand gave no path)."""
@@ -607,7 +659,9 @@ def _prepare(eng, series_id, start, end, geo, filters):
     s = cat.get_series(":".join(parts[:3])) if len(parts) >= 3 else None
     if not s:
         return "not_found", None, start, end, False, filters, False
-    if not can_serve(cat.licence_for(s["series_key"]), eng.settings.mode):
+    if (o := cat.licence_index().owner(s["source_id"])) is not None and o != viewer:
+        return "not_found", None, start, end, False, filters, False  # never reveal others' uploads
+    if not _ok(eng, s["series_key"], viewer):
         return "forbidden", None, start, end, False, filters, False
     status = (cat.get_dataset(s["source_id"], s["dataset_id"]) or {}).get("status")
     # An ingested dataset can still lack this series: the ingest (or a fixture/demo build) fetched
@@ -669,14 +723,15 @@ def get_observations(
     limit: int | None = None,
     filters: dict[str, str] | None = None,
     offset: int = 0,
+    viewer: str | None = None,
 ) -> ObservationsResult:
     """`offset` skips rows in (geo, period) order; next_offset is None when no rows follow."""
-    eng = _engine()
+    eng = _engine_for(series_id, viewer)
     _limit(limit, MAX_LIMIT)
     offset = _offset(offset)
     series_id, geo = _norm_ids(eng, series_id, geo)
     status, retry, start, end, remote, filters, empty = _prepare(
-        eng, series_id, start, end, geo, filters
+        eng, series_id, start, end, geo, filters, viewer
     )
     if status != "ok":
         return _result(eng, series_id, status, retry=retry)
@@ -700,15 +755,16 @@ def get_observations_recent(
     geo: str | None = None,
     filters: dict[str, str] | None = None,
     max_rows: int = 200,
+    viewer: str | None = None,
 ) -> RecentObservations:
     """A short answer for a model: at most `max_rows` rows, the latest periods of every geo
     (max_rows // n_geos each; more geos than max_rows: the first max_rows geos, latest row each).
     Never pages: `truncated` and `next_offset` stay empty, `omitted_rows` and `warning` say what
     was left out. Use get_observations with `limit` for exact paging."""
-    eng = _engine()
+    eng = _engine_for(series_id, viewer)
     series_id, geo = _norm_ids(eng, series_id, geo)
     status, retry, start, end, remote, filters, empty = _prepare(
-        eng, series_id, start, end, geo, filters
+        eng, series_id, start, end, geo, filters, viewer
     )
     if status != "ok":
         return RecentObservations(**_result(eng, series_id, status, retry=retry).model_dump())
@@ -747,13 +803,14 @@ def stream_observations(
     end: date | None = None,
     geo: str | None = None,
     filters: dict[str, str] | None = None,
+    viewer: str | None = None,
 ) -> ObservationsResult | ObservationsStream:
     """All rows of a series (every geo of a 3-part key) for export. A non-ok status comes back as
     the ObservationsResult that get_observations would return; otherwise a stream."""
-    eng = _engine()
+    eng = _engine_for(series_id, viewer)
     series_id, geo = _norm_ids(eng, series_id, geo)
     status, retry, start, end, remote, filters, _ = _prepare(
-        eng, series_id, start, end, geo, filters
+        eng, series_id, start, end, geo, filters, viewer
     )
     if status != "ok":
         return _result(eng, series_id, status, retry=retry)
@@ -762,8 +819,11 @@ def stream_observations(
     return ObservationsStream(series_id, cols, batches, cites[0] if cites else None)
 
 
-def run_sql(sql: str) -> SqlResult:
+def run_sql(sql: str, viewer: str | None = None) -> SqlResult:
+    """With a `viewer` (hosted) the SQL sees only that owner's uploads; without, public data."""
     eng = _engine()
+    if viewer is not None and eng.settings.mode == "hosted":
+        eng = _owner_engine(viewer)
     cols, rows, trunc = eng.execute(sql)
     cites, warning = eng.citations(sql, cols, rows)
     warning = " ".join(w for w in (warning, _trunc_warning(eng.catalog, cites)) if w) or None
@@ -914,6 +974,7 @@ def _graph(expand: str | None) -> GraphResult:
     eng = _engine()
     cat = eng.catalog
     info = dataset_info(cat)
+    own = cat.licence_index().owner  # uploads are private: never on the shared graph
     rows = [
         r
         for r in cat._all(
@@ -923,7 +984,7 @@ def _graph(expand: str | None) -> GraphResult:
             "FROM series s JOIN datasets d ON d.source_id=s.source_id AND d.dataset_id=s.dataset_id "
             "JOIN sources o ON o.id=s.source_id ORDER BY s.series_key"
         )
-        if eng.settings.mode == "self_host" or r["red"] == "yes"
+        if (eng.settings.mode == "self_host" or r["red"] == "yes") and not own(r["src"])
     ]
     for r in rows:
         r["topics"] = series_topics(r["title"], info.get((r["src"], r["ds"])))
