@@ -1,4 +1,5 @@
 import { apiFetch } from "../../../lib/client";
+import { viewerToken } from "../../../lib/viewer";
 
 // GET /api/series-csv?id=<series_id> -> the API's streamed observations.csv, passed through unbuffered.
 export async function GET(req: Request) {
@@ -6,7 +7,7 @@ export async function GET(req: Request) {
   if (!id) return new Response("missing id", { status: 400 });
   try {
     const path = id.split("/").map(encodeURIComponent).join("/");
-    const r = await apiFetch(`/series/${path}/observations.csv`, { signal: req.signal });
+    const r = await apiFetch(`/series/${path}/observations.csv`, { signal: req.signal }, id.startsWith("up_") ? await viewerToken() : null);
     if (!r.ok || !r.body) {
       const body = await r.json().catch(() => ({}));
       const status = body.status ?? body.detail ?? r.statusText;

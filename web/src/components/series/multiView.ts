@@ -8,15 +8,15 @@ export type MultiView = {
   bars?: { period: string; rows: { geo: string; name: string; v: number }[] };
   candidates?: { geo: string; name: string }[]; initial?: Record<string, { t: string; v: number }[]>;
 };
-export async function multiView(id: string, ml: NonNullable<Awaited<ReturnType<typeof geoLatest>>>, names: Map<string, string>, sel?: Record<string, string>): Promise<MultiView> {
+export async function multiView(id: string, ml: NonNullable<Awaited<ReturnType<typeof geoLatest>>>, names: Map<string, string>, sel?: Record<string, string>, viewer?: string | null): Promise<MultiView> {
   const name = (g: string) => geoName(names, g) ?? g;
   const unit = unitLabel(ml.unit, ml.unitMult);
   const few = chartMode(ml.periods) === "bars";
   const noun = geoNoun(isSubnational(ml.rows.filter((r) => !isRegion(r.geo)).map((r) => r.geo)));
   const fmt = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 3 });
   // Lines mode: the headline, count, median and sparkline come from the same hitStats() query as the search card, never from latest-per-geo rows.
-  const hs = few ? undefined : (await hitStats([id]))[id];
-  const all = few ? await geoRows(id, ml, undefined, sel).catch(() => []) : ml.rows.map((r) => ({ geo: r.geo, t: r.lp, v: r.v }));
+  const hs = few ? undefined : (await hitStats([id], 60, viewer))[id];
+  const all = few ? await geoRows(id, ml, undefined, sel, viewer).catch(() => []) : ml.rows.map((r) => ({ geo: r.geo, t: r.lp, v: r.v }));
   const periods = periodsFromRows(all);
   const period = pickHeadline(periods.map((p: PeriodStat) => ({ ...p, w: null })))?.period;
   const at = few ? all.filter((r) => r.t === period && !isRegion(r.geo)) : [];
@@ -32,7 +32,7 @@ export async function multiView(id: string, ml: NonNullable<Awaited<ReturnType<t
   const base = { stat, summary, unit, freq: ml.freq, noun };
   if (few) return { ...base, bars: { period: periodLabel(period, ml.freq), rows: at.map((r) => ({ geo: r.geo, name: name(r.geo), v: r.v })) } };
   const geos = defaultGeos(ml.rows);
-  const rows = await geoRows(id, ml, geos, sel).catch(() => []);
+  const rows = await geoRows(id, ml, geos, sel, viewer).catch(() => []);
   const initial: Record<string, { t: string; v: number }[]> = Object.fromEntries(geos.map((g) => [g, []]));
   for (const r of rows) initial[r.geo]?.push({ t: r.t, v: r.v });
   const candidates = ml.rows.filter((r) => !r.geo.startsWith("unmapped:")).map((r) => ({ geo: r.geo, name: name(r.geo) })).sort((a, b) => (a.geo === "region:WLD" ? -1 : b.geo === "region:WLD" ? 1 : a.name.localeCompare(b.name)));

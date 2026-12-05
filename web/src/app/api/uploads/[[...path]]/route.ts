@@ -1,6 +1,6 @@
 import { apiFetch } from "@/lib/client";
 import { sessionUserId } from "@/lib/auth";
-import { isHosted, uploadsEnabled } from "@/lib/mode";
+import { isHosted, uploadAllowed, uploadsEnabled } from "@/lib/mode";
 import { signUserToken } from "@/lib/user-token";
 
 // Same-origin proxy for the Add data flow (self-host, or hosted with STATMESH_HOSTED_UPLOADS=1 and a signed-in user): /api/uploads/<path> -> API /uploads/<path>.
@@ -33,8 +33,7 @@ async function proxy(req: Request, ctx: Ctx) {
   if (isHosted()) {
     const sub = await sessionUserId(req);
     if (!sub) return Response.json({ detail: "Sign in to add data" }, { status: 401 });
-    const allowed = process.env.STATMESH_UPLOAD_ALLOWED_SUBS?.split(",").map((x) => x.trim()).filter(Boolean);
-    if (allowed?.length && !allowed.includes(sub)) return Response.json({ detail: "Uploads are not enabled for this account" }, { status: 403 });
+    if (!uploadAllowed(sub)) return Response.json({ detail: "Uploads are not enabled for this account" }, { status: 403 });
     const token = await signUserToken(sub);
     if (!token) return Response.json({ detail: "Uploads are not configured" }, { status: 503 });
     headers["x-statmesh-user"] = token;

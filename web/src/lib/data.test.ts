@@ -108,3 +108,19 @@ describe("medianByPeriod: computed median over countries", () => {
     expect(await medianByPeriod("a:b:c", info)).toEqual([]);
   });
 });
+
+describe("owner reads pass the viewer token to sql() (which then skips the shared cache)", () => {
+  it("geoLatest, geoRows, medianByPeriod, seriesShape", async () => {
+    const { geoLatest, geoRows, medianByPeriod: med, seriesShape: shape } = await import("./data");
+    sqlMock.mockReset().mockResolvedValue({ columns: [], rows: [] });
+    const info = { freq: "A", dk: null, rawUnit: null, unitMult: null };
+    await geoLatest("up_x:d:k", undefined, "tok");
+    await geoRows("up_x:d:k", info, undefined, undefined, "tok");
+    await med("up_x:d:k", info, undefined, "tok");
+    await shape("up_x:d:k", "tok");
+    expect(sqlMock.mock.calls.map((c) => c[1])).toEqual(["tok", "tok", "tok", "tok"]);
+    sqlMock.mockClear();
+    await geoLatest("s:d:k");
+    expect(sqlMock.mock.calls[0][1]).toBeUndefined();
+  });
+});

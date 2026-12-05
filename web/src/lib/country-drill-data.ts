@@ -23,14 +23,14 @@ const K3 = "regexp_extract(series_id, '^([^:]+:[^:]+:[^:]+)', 1)";
 const MAX_POINTS = 200;
 
 /** One country's points: dominant frequency, the chosen dimension values (or the dominant combination), one value per period. */
-async function countryPoints(seriesId: string, sel?: Record<string, string>): Promise<{ points: Pt[]; freq: string | null; unit: string }> {
+async function countryPoints(seriesId: string, sel?: Record<string, string>, viewer?: string | null): Promise<{ points: Pt[]; freq: string | null; unit: string }> {
   const where = (s?: Record<string, string>) => `series_id = ${sqlLiteral(seriesId)} AND value IS NOT NULL${s && Object.keys(s).length ? ` AND ${dimsSql(s)}` : ""}`;
   const run = async (s?: Record<string, string>) => records(await sql(`
 WITH raw AS (SELECT period_start, freq, CAST(dims AS VARCHAR) AS dk, value, retrieved_at, unit, unit_mult FROM observations WHERE ${where(s)}),
 f AS (SELECT freq FROM raw GROUP BY freq ORDER BY count(*) DESC, freq LIMIT 1),
 d AS (SELECT dk FROM raw WHERE freq IS NOT DISTINCT FROM (SELECT freq FROM f) GROUP BY dk ORDER BY count(*) DESC, dk LIMIT 1)
 SELECT CAST(period_start AS VARCHAR) AS t, arg_max(value, retrieved_at) AS v, any_value(freq) AS freq, any_value(unit) AS unit, any_value(unit_mult) AS um FROM raw
-WHERE freq IS NOT DISTINCT FROM (SELECT freq FROM f) AND dk IS NOT DISTINCT FROM (SELECT dk FROM d) GROUP BY period_start ORDER BY period_start LIMIT 1000`));
+WHERE freq IS NOT DISTINCT FROM (SELECT freq FROM f) AND dk IS NOT DISTINCT FROM (SELECT dk FROM d) GROUP BY period_start ORDER BY period_start LIMIT 1000`, viewer));
   const r = await run(sel);
   const rows = r.slice(-MAX_POINTS);
   return {
@@ -47,16 +47,17 @@ const WORDS: Record<"male" | "female", string[]> = {
 };
 
 /** Everything the drill shows for one country and sex. `dims`: the page's dim.* selection. */
-export async function loadDrill(key: string, geo: string, sex: Sex, dims: Record<string, string>): Promise<DrillData> {
+/** `viewer`: the owner's token for a private upload (`up_` key); its reads then skip every shared cache. */
+export async function loadDrill(key: string, geo: string, sex: Sex, dims: Record<string, string>, viewer?: string | null): Promise<DrillData> {
   const names = await geoNames();
-  const [shape, parent] = await Promise.all([seriesShape(key), describe(key).catch(() => null)]);
+  const [shape, parent] = await Promise.all([seriesShape(key, viewer), describe(key, viewer).catch(() => null)]);
   const split = sexSplit(shape?.dims);
   const stored = split ? SEXES.filter((s) => split.codes[s]) : null;
   const { sel, noData } = drillSelection(dims, split, sex);
   const rankSel = Object.keys(sel).length ? sel : undefined;
   const [main, peers] = await Promise.all([
-    noData ? Promise.resolve({ points: [] as Pt[], freq: null, unit: "" }) : countryPoints(`${key}:${geo}`, rankSel),
-    noData ? Promise.resolve(null) : geoLatest(key, rankSel),
+    noData ? Promise.resolve({ points: [] as Pt[], freq: null, unit: "" }) : countryPoints(`${key}:${geo}`, rankSel, viewer),
+    noData ? Promise.resolve(null) : geoLatest(key, rankSel, viewer),
   ]);
   const countries = (peers?.rows ?? []).filter((r) => !isRegion(r.geo));
   const rk = rankOf(countries, geo);
@@ -65,12 +66,12 @@ export async function loadDrill(key: string, geo: string, sex: Sex, dims: Record
     geo, name: geoName(names, geo) ?? geo, sex, split: stored,
     unit: main.unit || unitLabel(parent?.unit), freq: main.freq, points: main.points,
     rank: rk ? { ...rk, noun: geoNoun(isSubnational(countries.map((r) => r.geo)), countries.length) } : null,
-    related: sex === "all" ? [] : await loadRelated(key, geo, sex, parent?.source_id ?? key.split(":")[0]),
+    related: sex === "all" ? [] : await loadRelated(key, geo, sex, parent?.source_id ?? key.split(":")[0], viewer),
     source: c ? citeLine(c) : key,
   };
 }
 
-async function loadRelated(key: string, geo: string, sex: Exclude<Sex, "all">, source: string): Promise<DrillRelated[]> {
+async function loadRelated(key: string, geo: string, sex: Exclude<Sex, "all">, source: string, viewer?: string | null): Promise<DrillRelated[]> {
   const like = WORDS[sex].map((w) => `lower(title) LIKE ${sqlLiteral(`%${w}%`)}`).join(" OR ");
   const [withSplit, byTitle, rel] = await Promise.all([
     // Series that store a sex split for this country (so the country certainly has rows), with the sexes stored.
@@ -78,8 +79,8 @@ async function loadRelated(key: string, geo: string, sex: Exclude<Sex, "all">, s
            (SELECT ${K3} AS k, list_filter(map_keys(dims), x -> lower(x) IN ('sex', 'gender'))[1] AS dk,
                    CAST(element_at(dims, list_filter(map_keys(dims), x -> lower(x) IN ('sex', 'gender'))[1])[1] AS VARCHAR) AS sx
             FROM observations WHERE geo = ${sqlLiteral(geo)} AND source_id = ${sqlLiteral(source)}) WHERE dk IS NOT NULL GROUP BY k) o
-         JOIN series s ON s.series_key = o.k LIMIT 120`).then(records).catch(() => []),
-    sql(`SELECT series_key AS k, title FROM series WHERE source_id = ${sqlLiteral(source)} AND (${like}) LIMIT 150`).then(records).catch(() => []),
+         JOIN series s ON s.series_key = o.k LIMIT 120`, viewer).then(records).catch(() => []),
+    sql(`SELECT series_key AS k, title FROM series WHERE source_id = ${sqlLiteral(source)} AND (${like}) LIMIT 150`, viewer).then(records).catch(() => []),
     relatedSeries(key, { geo, limit: 12 }).then((r) => r.hits).catch(() => []),
   ]);
   const codes = new Map<string, { dim: string; code: string }>(); // series key -> sex dim key as stored, and the code of the wanted sex
@@ -97,7 +98,7 @@ async function loadRelated(key: string, geo: string, sex: Exclude<Sex, "all">, s
   const picks = pickRelated(sex, [...cands.values()], 10);
   const got = await Promise.all(picks.map(async (p): Promise<DrillRelated | null> => {
     const sx = p.sex === "title" ? undefined : codes.get(p.id);
-    const [r, d] = await Promise.all([countryPoints(`${p.id}:${geo}`, sx ? { [sx.dim]: sx.code } : undefined).catch(() => null), describe(p.id).catch(() => null)]);
+    const [r, d] = await Promise.all([countryPoints(`${p.id}:${geo}`, sx ? { [sx.dim]: sx.code } : undefined, viewer).catch(() => null), describe(p.id, viewer).catch(() => null)]);
     // Rule 7: no citation, no card.
     return r && r.points.length && d?.citation ? { id: p.id, title: p.title, kind: p.sex === "title" ? "title" : "split", unit: r.unit, freq: r.freq, points: r.points, source: citeLine(d.citation) } : null;
   }));

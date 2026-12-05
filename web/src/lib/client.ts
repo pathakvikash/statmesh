@@ -81,16 +81,25 @@ export function cacheInit(path: string, init?: RequestInit): RequestInit {
   return isCacheablePath(path, init?.method) ? { next: { revalidate: READ_TTL } } : { cache: "no-store" };
 }
 
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+/**
+ * With a viewer token the response is private to that user: send it as `x-statmesh-user` and never cache
+ * (no cacheInit, so no Next data cache entry; callers also skip unstable_cache).
+ */
+export async function apiFetch(path: string, init?: RequestInit, viewerToken?: string | null): Promise<Response> {
   try {
+    if (viewerToken) {
+      const headers = new Headers(init?.headers);
+      headers.set("x-statmesh-user", viewerToken);
+      return await fetch(base() + path, { ...init, headers, cache: "no-store" });
+    }
     return await fetch(base() + path, { ...cacheInit(path, init), ...init });
   } catch {
     throw new ApiError(502, `Cannot reach the statmesh API at ${base()}`);
   }
 }
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await apiFetch(path, init);
+async function json<T>(path: string, init?: RequestInit, viewer?: string | null): Promise<T> {
+  const r = await apiFetch(path, init, viewer);
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     throw new ApiError(r.status, body.detail ?? r.statusText);
@@ -108,29 +117,30 @@ const idPath = (id: string) => id.split("/").map(encodeURIComponent).join("/");
 export const search = (o: {
   q: string; geo?: string; freq?: string; source?: string | string[]; topic?: string[]; start_year?: string; end_year?: string;
   updated_since?: string; redistribute?: string;
-}) =>
-  json<SearchResult>(`/search${qs({ ...o, limit: "25" })}`);
-export const describe = (id: string) => json<SeriesDetail>(`/series/${idPath(id)}`);
+}, viewer?: string | null) =>
+  json<SearchResult>(`/search${qs({ ...o, limit: "25" })}`, undefined, viewer);
+export const describe = (id: string, viewer?: string | null) => json<SeriesDetail>(`/series/${idPath(id)}`, undefined, viewer);
 export const relatedSeries = (id: string, o: { geo?: string; limit?: number } = {}) =>
   json<RelatedResult>(`/series/${idPath(id)}/related${qs({ geo: o.geo, limit: o.limit === undefined ? undefined : String(o.limit) })}`);
 export const sources = (o: { q?: string; kind?: string; topic?: string[]; redistribute?: string; auth?: string; status?: string } = {}) =>
   json<SourceStatus[]>(`/sources${qs(o)}`);
-const sqlLive = (text: string) =>
-  json<SqlResult>("/query", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sql: text }) });
+const sqlLive = (text: string, viewer?: string | null) =>
+  json<SqlResult>("/query", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sql: text }) }, viewer);
 /**
  * Read-only SQL (one SELECT). Only build the text with sqlLiteral/sqlList from ./sql.
  * Server-built queries only (no user input, no keys): cached 5 min when webCache is on. Failures throw, so are never cached.
  * The SQL workbench goes through /api/query (apiFetch), not here, so a user's Run stays live.
  */
-export const sql = (text: string): Promise<SqlResult> =>
-  webEnv().webCache
+export const sql = (text: string, viewer?: string | null): Promise<SqlResult> =>
+  viewer ? sqlLive(text, viewer) // private result: never enters the shared SQL cache (its key is the SQL text only)
+  : webEnv().webCache
     ? withCacheFallback(() => sqlLive(text), (fn) => unstable_cache(fn, sqlCacheKey(text), { revalidate: READ_TTL })())
     : sqlLive(text);
 
 /** 404/403/429 still carry an ObservationsResult body, so read it whatever the status. */
-export async function observations(id: string, o: { start?: string; end?: string; geo?: string; limit?: number; signal?: AbortSignal } = {}) {
-  const { signal, limit, ...q } = o;
-  const r = await apiFetch(`/series/${idPath(id)}/observations${qs({ ...q, limit: limit === undefined ? undefined : String(limit) })}`, { signal });
+export async function observations(id: string, o: { start?: string; end?: string; geo?: string; limit?: number; signal?: AbortSignal; viewer?: string | null } = {}) {
+  const { signal, limit, viewer, ...q } = o;
+  const r = await apiFetch(`/series/${idPath(id)}/observations${qs({ ...q, limit: limit === undefined ? undefined : String(limit) })}`, { signal }, viewer);
   const body = await r.json().catch(() => ({}));
   if (body && typeof body.status === "string") return body as ObservationsResult;
   throw new ApiError(r.status, body.detail ?? r.statusText);

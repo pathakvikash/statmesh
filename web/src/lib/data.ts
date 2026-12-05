@@ -161,17 +161,17 @@ function toMultiStat(r: Record<string, unknown>): SeriesStat {
 }
 
 /** Stats for the hits of one results page: one query, plus one for 3-part keys (multi-geo). Returns {} when nothing is ingested. */
-export async function hitStats(ids: string[], limit = 60): Promise<Record<string, SeriesStat>> {
+export async function hitStats(ids: string[], limit = 60, viewer?: string | null): Promise<Record<string, SeriesStat>> {
   if (!ids.length) return {};
   const out: Record<string, SeriesStat> = {};
   try {
-    const r = await sql(statsSql(`series_id IN (${sqlList(ids)})`, limit));
+    const r = await sql(statsSql(`series_id IN (${sqlList(ids)})`, limit), viewer);
     for (const x of records(r)) out[String(x.series_id)] = toStat(x);
   } catch { /* cards degrade to metadata only */ }
   const keys = ids.filter((i) => isMultiGeoKey(i) && !out[i]);
   if (keys.length) {
     try {
-      for (const x of records(await sql(multiStatsSql(keys, limit)))) if (x.ts) out[String(x.series_id)] = toMultiStat(x);
+      for (const x of records(await sql(multiStatsSql(keys, limit), viewer))) if (x.ts) out[String(x.series_id)] = toMultiStat(x);
     } catch { /* same */ }
   }
   return out;
@@ -224,7 +224,7 @@ export type GeoInfo = { rows: GeoLatest[]; periods: number; freq: string | null;
  * Per-geo latest value for one multi-geo key (dominant freq; dominant dims combo, or the chosen `sel` values):
  * at most one row per geo, so it never hits the row cap.
  */
-export async function geoLatest(key: string, sel?: Record<string, string>): Promise<GeoInfo | null> {
+export async function geoLatest(key: string, sel?: Record<string, string>, viewer?: string | null): Promise<GeoInfo | null> {
   try {
     const r = records(await sql(`
 WITH raw AS (SELECT geo, period_start, freq, CAST(dims AS VARCHAR) AS dk, dims, value, retrieved_at, unit, unit_mult FROM observations
@@ -237,7 +237,7 @@ g AS (SELECT geo, period_start, any_value(freq) AS freq, any_value(dk) AS dk, ar
 SELECT geo, CAST(max(period_start) AS VARCHAR) AS lp, arg_max(v, period_start) AS v, count(*) AS n, any_value(freq) AS freq, any_value(dk) AS dk,
   arg_max(unit, period_start) AS unit, arg_max(um, period_start) AS um, CAST(max(ra) AS VARCHAR) AS ra,
   (SELECT count(DISTINCT period_start) FROM g) AS np
-FROM g GROUP BY geo ORDER BY geo`));
+FROM g GROUP BY geo ORDER BY geo`, viewer));
     if (!r.length) return null;
     return {
       rows: r.map((x) => ({ geo: String(x.geo), lp: String(x.lp), v: Number(x.v), n: Number(x.n) })), periods: Number(r[0].np),
@@ -250,16 +250,16 @@ FROM g GROUP BY geo ORDER BY geo`));
 }
 
 /** (geo, period, value) rows for a multi-geo key, optionally for chosen geos only (<=10000 rows; callers keep it small). */
-export async function geoRows(key: string, info: Pick<GeoInfo, "freq" | "dk">, geos?: string[], sel?: Record<string, string>) {
-  const r = await sql(geoSeriesSql(key, info.freq, info.dk, geos, sel));
+export async function geoRows(key: string, info: Pick<GeoInfo, "freq" | "dk">, geos?: string[], sel?: Record<string, string>, viewer?: string | null) {
+  const r = await sql(geoSeriesSql(key, info.freq, info.dk, geos, sel), viewer);
   return records(r).map((x) => ({ geo: String(x.geo), t: String(x.t), v: Number(x.v) }));
 }
 
 /** Median over countries (regions excluded) per period, only of values in the parent's unit and unit_mult of a multi-geo key: one grouped query, [] on failure. Computed, not stored. */
-export async function medianByPeriod(key: string, info: Pick<GeoInfo, "freq" | "dk" | "rawUnit" | "unitMult">, sel?: Record<string, string>): Promise<{ t: string; med: number; n: number }[]> {
+export async function medianByPeriod(key: string, info: Pick<GeoInfo, "freq" | "dk" | "rawUnit" | "unitMult">, sel?: Record<string, string>, viewer?: string | null): Promise<{ t: string; med: number; n: number }[]> {
   try {
     const r = records(await sql(`SELECT t, quantile_cont(v, 0.5) AS med, count(*) AS n FROM (${geoSeriesSql(key, info.freq, info.dk, undefined, sel, { unit: info.rawUnit, mult: info.unitMult })})
-WHERE NOT starts_with(geo, 'region:') AND NOT starts_with(geo, 'unmapped:') GROUP BY t ORDER BY t`));
+WHERE NOT starts_with(geo, 'region:') AND NOT starts_with(geo, 'unmapped:') GROUP BY t ORDER BY t`, viewer));
     return r.map((x) => ({ t: String(x.t), med: Number(x.med), n: Number(x.n) })).filter((x) => Number.isFinite(x.med));
   } catch {
     return [];
@@ -271,7 +271,7 @@ WHERE NOT starts_with(geo, 'region:') AND NOT starts_with(geo, 'unmapped:') GROU
  * row/geo/period counts, frequencies and units by count, dimension values by count, and the dataset status.
  * Null when the query fails (the page then decides from the observations alone).
  */
-export async function seriesShape(key: string): Promise<Shape | null> {
+export async function seriesShape(key: string, viewer?: string | null): Promise<Shape | null> {
   const k3 = key.split(":").slice(0, 3).join(":");
   const exact = sqlLiteral(key), prefix = sqlLiteral(`${key}:`);
   try {
@@ -294,7 +294,7 @@ SELECT
   (SELECT list(k ORDER BY k) FROM dimagg) AS dim_k,
   (SELECT list(vs ORDER BY k) FROM dimagg) AS dim_vs,
   (SELECT d.status FROM series s JOIN datasets d ON d.source_id = s.source_id AND d.dataset_id = s.dataset_id
-     WHERE s.series_key = ${sqlLiteral(k3)} LIMIT 1) AS status`));
+     WHERE s.series_key = ${sqlLiteral(k3)} LIMIT 1) AS status`, viewer));
     return shapeFromAggregate(r, r.status);
   } catch {
     return null;
@@ -334,8 +334,8 @@ export async function sourceList(): Promise<SourceStatus[]> {
 }
 
 /** Results for any filter combination, empty query included: the API does the filtering. */
-export async function findSeries(f: Filters): Promise<SeriesHit[]> {
-  return (await search(f)).hits;
+export async function findSeries(f: Filters, viewer?: string | null): Promise<SeriesHit[]> {
+  return (await search(f, viewer)).hits;
 }
 
 export type DatasetRow = { id: string; title: string; status: string | null; freq: string | null; lastIngested: string | null; series: number };

@@ -7,6 +7,7 @@ import { ResultCard } from "@/components/SeriesCards";
 import { SearchForm } from "@/components/SearchForm";
 import { EmptyState, type Removal } from "@/components/filters/EmptyState";
 import type { SeriesHit } from "@/lib/client";
+import { viewerToken } from "@/lib/viewer";
 import { findSeries, geoName, geoNames, hitStats, sourceList, type SeriesStat } from "@/lib/data";
 import { freqLabel, shortSourceName } from "@/lib/format";
 import { EXAMPLES, LICENCE_OPTIONS, TOPICS, filtersHref, hasFilters, parseFilters, searchHref, understandQuery, updatedPreset, without, type ChipKey } from "@/lib/params";
@@ -25,8 +26,9 @@ export default async function Page({ searchParams }: P) {
   const hideEmpty = sp.hasdata === "1";
   const q = f.q;
   const searched = !!q || hasFilters(f);
+  const viewer = await viewerToken(); // private uploads of the signed-in owner (hosted + flag on); null otherwise
   // findSeries starts now too, so it does not wait for the source list and geo names.
-  const hitsCall = searched ? findSeries(f).then((h) => ({ h, e: undefined as unknown }), (e: unknown) => ({ h: [] as SeriesHit[], e })) : undefined;
+  const hitsCall = searched ? findSeries(f, viewer).then((h) => ({ h, e: undefined as unknown }), (e: unknown) => ({ h: [] as SeriesHit[], e })) : undefined;
   const [srcs, names] = await Promise.all([sourceList(), geoNames()]);
   const short = new Map(srcs.map((s) => [s.id, shortSourceName(s.name)]));
   let hits: SeriesHit[] = [], error: unknown;
@@ -50,11 +52,11 @@ export default async function Page({ searchParams }: P) {
     // Result count if each filter were dropped (one cheap search each, at most 3).
     removals = await Promise.all(chips.slice(0, 3).map(async (c) => {
       const g = without(f, c.k, c.v);
-      const count = await findSeries(g).then((r) => r.length).catch(() => undefined);
+      const count = await findSeries(g, viewer).then((r) => r.length).catch(() => undefined);
       return { label: c.label, href: filtersHref(g), count };
     }));
     // Topics come from the API's own classification of what the bare query finds.
-    const found = f.q ? await findSeries({ q: f.q, source: [], topic: [] }).catch(() => []) : [];
+    const found = f.q ? await findSeries({ q: f.q, source: [], topic: [] }, viewer).catch(() => []) : [];
     const n = new Map<string, number>();
     for (const h of found) for (const t of h.topics ?? []) n.set(t, (n.get(t) ?? 0) + 1);
     topicHints = [...n].sort((a, b) => b[1] - a[1]).map(([t]) => t).slice(0, 4);
@@ -87,7 +89,7 @@ export default async function Page({ searchParams }: P) {
             <EmptyState f={f} understood={understandQuery(q, names)} removals={removals} topics={topicHints} examples={EXAMPLES} srcs={srcs} />
           ) : (
             <Suspense fallback={<HitList hits={hits} short={short} names={names} sp={sp} hideEmpty={false} />}>
-              <StatList hits={hits} short={short} names={names} sp={sp} hideEmpty={hideEmpty} />
+              <StatList viewer={viewer} hits={hits} short={short} names={names} sp={sp} hideEmpty={hideEmpty} />
             </Suspense>
           )}
         </section>
@@ -118,7 +120,7 @@ function Browse({ srcs, short }: { srcs: { id: string; series: number }[]; short
   );
 }
 
-type ListProps = { hits: SeriesHit[]; short: Map<string, string>; names: Map<string, string>; sp: Record<string, string | string[] | undefined>; hideEmpty: boolean };
+type ListProps = { hits: SeriesHit[]; short: Map<string, string>; names: Map<string, string>; sp: Record<string, string | string[] | undefined>; hideEmpty: boolean; viewer?: string | null };
 
 /** Result cards. Without `stats` they show metadata only (the Suspense fallback, in API order); with them, ranked by stored data. */
 function HitList({ hits, short, names, sp, hideEmpty, stats }: ListProps & { stats?: Record<string, SeriesStat> }) {
@@ -148,5 +150,5 @@ function HitList({ hits, short, names, sp, hideEmpty, stats }: ListProps & { sta
 
 /** Awaits the stats (one SQL query) behind Suspense so the cards appear first. */
 async function StatList(p: ListProps) {
-  return <HitList {...p} stats={await hitStats(p.hits.map((h) => h.series_id))} />;
+  return <HitList {...p} stats={await hitStats(p.hits.map((h) => h.series_id), 60, p.hits.some((h) => h.series_id.startsWith("up_")) ? p.viewer : null)} />;
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cacheInit, isCacheablePath, sqlCacheKey, withCacheFallback } from "./client";
+import { sql } from "./client";
+import { apiFetch, cacheInit, isCacheablePath, sqlCacheKey, withCacheFallback } from "./client";
 import { noApiFilter, sourcesApiParams, parseSourceFilters } from "./params";
 
 const cached = { next: { revalidate: 300 } };
@@ -64,5 +65,41 @@ describe("withCacheFallback", () => {
   it("does not swallow a failure of the API call", async () => {
     const cached = (fn: () => Promise<string>) => fn();
     await expect(withCacheFallback(async () => { throw new Error("502"); }, cached)).rejects.toThrow("502");
+  });
+});
+
+describe("apiFetch with a viewer token", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  const run = async (path: string, viewer?: string | null, init?: RequestInit) => {
+    const f = vi.fn(async (_u: unknown, _i?: RequestInit) => new Response(JSON.stringify({ columns: [], rows: [] })));
+    vi.stubGlobal("fetch", f);
+    await apiFetch(path, init, viewer);
+    return f.mock.calls[0][1] as RequestInit;
+  };
+  it("sets the header and no-store even where the path is cacheable", async () => {
+    vi.stubEnv("STATMESH_WEB_CACHE", "1");
+    const i = await run("/search?q=x", "tok");
+    expect(new Headers(i.headers).get("x-statmesh-user")).toBe("tok");
+    expect(i.cache).toBe("no-store");
+    expect(i).not.toHaveProperty("next");
+  });
+  it("keeps the caller's headers", async () => {
+    const i = await run("/query", "tok", { method: "POST", headers: { "content-type": "application/json" } });
+    expect(new Headers(i.headers).get("content-type")).toBe("application/json");
+  });
+  it("without a token: unchanged (cached read, no header)", async () => {
+    vi.stubEnv("STATMESH_WEB_CACHE", "1");
+    for (const v of [undefined, null]) {
+      const i = await run("/search?q=x", v);
+      expect(i).toEqual({ next: { revalidate: 300 } });
+    }
+  });
+  it("sql() with a viewer skips the shared cache and sends the header", async () => {
+    vi.stubEnv("STATMESH_WEB_CACHE", "1");
+    const f = vi.fn(async (_u: unknown, _i?: RequestInit) => new Response(JSON.stringify({ columns: [], rows: [] })));
+    vi.stubGlobal("fetch", f);
+    await sql("SELECT 1", "tok");
+    expect(new Headers(f.mock.calls[0][1]?.headers).get("x-statmesh-user")).toBe("tok");
+    expect(f.mock.calls[0][1]?.cache).toBe("no-store");
   });
 });

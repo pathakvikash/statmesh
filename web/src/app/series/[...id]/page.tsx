@@ -26,6 +26,7 @@ import { multiView } from "@/components/series/multiView";
 import { computeInsights, insightLines, outliers, rankAmong } from "@/lib/insights";
 import { ApiError, describe, observations, search, triggerLive, type LiveOutcome, type ObservationsResult, type SeriesDetail, type SeriesHit } from "@/lib/client";
 import { isHosted } from "@/lib/mode";
+import { viewerToken } from "@/lib/viewer";
 import { datasetInfo, allSources, geoLatest, geoName, geoNames, hitStats, medianByPeriod, seriesShape, type GeoInfo, type Pt, type SeriesStat } from "@/lib/data";
 import { parseCompareParam } from "@/lib/compare";
 import { citationLine, coverageYears, freqLabel, parentHref, periodLabel, seriesHref, shortSourceName, unitLabel } from "@/lib/format";
@@ -49,11 +50,14 @@ export default async function Page({ params, searchParams }: P) {
   const dsParts = id.split(":");
   if (dsParts.length === 2 && dsParts[0] && dsParts[1]) return <DatasetHit src={dsParts[0]} ds={dsParts[1]} />;
   const sp = await searchParams;
+  // Private uploads (`up_` ids, here or in compare=): the owner's token goes to every read of them, and no shared cache is used.
+  const viewer = id.startsWith("up_") || str(sp.compare)?.includes("up_") ? await viewerToken() : null;
+  const own = id.startsWith("up_") ? viewer : null; // token for reads of this id
   let d: SeriesDetail;
   // describe, geo names and the shape are independent: start all three, then handle a describe failure.
-  const namesP = geoNames(), shapeP = seriesShape(id);
+  const namesP = geoNames(), shapeP = seriesShape(id, own);
   try {
-    d = await describe(id);
+    d = await describe(id, own);
   } catch (e) {
     namesP.catch(() => {}); shapeP.catch(() => {});
     if (e instanceof ApiError && e.status === 404) notFound();
@@ -65,17 +69,17 @@ export default async function Page({ params, searchParams }: P) {
   // An empty series may be an on-demand dataset: one API call (limit 1, all geos) fetches its rows, then the shape is read again.
   // Not on hosted instances. A live fetch that still leaves it empty is not repeated (see triggerLive's 60 s memo).
   const live = !isHosted() && (!shape || shape.rows === 0) ? await triggerLive(id, 20_000) : undefined;
-  if (live?.loaded) shape = await seriesShape(id);
+  if (live?.loaded) shape = await seriesShape(id, own);
   const dimsAll = shape?.dims ?? {};
   const choice = choiceDims(dimsAll);
   const urlDims = choice.some((k) => str(sp[`dim.${k}`]));
   const selAll = choice.length ? chooseDims(strs(sp), dimsAll) : undefined;
   // 3-part keys hold one series per geo: with 2+ countries, read per-geo aggregates instead of the (10k-row capped) observations.
   // The chosen dimension values drive them; with no match and no explicit choice, fall back to the dominant combination.
-  let ml = isMultiGeoKey(id) ? await geoLatest(id, selAll) : null;
+  let ml = isMultiGeoKey(id) ? await geoLatest(id, selAll, own) : null;
   let selMulti = selAll;
   if (isMultiGeoKey(id) && !urlDims && (ml?.rows.filter((r) => !isRegion(r.geo)).length ?? 0) < 2) {
-    ml = await geoLatest(id);
+    ml = await geoLatest(id, undefined, own);
     selMulti = undefined;
   }
   const countries = ml?.rows.filter((r) => !isRegion(r.geo)) ?? [];
@@ -87,21 +91,21 @@ export default async function Page({ params, searchParams }: P) {
   const liveErr = live?.status === "error";
   const fromLive = live && !live.loaded && !liveErr ? liveObs(id, live) : undefined;
   const obsCall: Promise<ObservationsResult | undefined> = multi ? Promise.resolve(undefined)
-    : live && !live.loaded ? Promise.resolve(fromLive) : observations(id);
+    : live && !live.loaded ? Promise.resolve(fromLive) : observations(id, { viewer: own });
   // Parent 3-part key's latest value per geo (Compare tab, rank KPI): reuse ml for 3-part ids, one more query for per-geo ids.
   const parentKey = id.split(":").slice(0, 3).join(":");
   // Same dimension choice as the page; with no match and no explicit choice, the dominant combination.
   let pgSel = selAll; // the selection pg is built with; cleared when it falls back to the dominant combination
   const parentCall: Promise<GeoInfo | null> = isMultiGeoKey(id) ? Promise.resolve(ml) : id.split(":").length > 3
-    ? geoLatest(parentKey, selAll).then((g) => {
+    ? geoLatest(parentKey, selAll, own).then((g) => {
       if (urlDims || (g?.rows.filter((r) => !isRegion(r.geo)).length ?? 0) >= 2) return g;
       pgSel = undefined;
-      return geoLatest(parentKey);
+      return geoLatest(parentKey, undefined, own);
     }) : Promise.resolve(null);
   // Independent of the rest: multiView starts now; the related list streams in under Suspense.
-  const mvP = multi && !compareOn ? multiView(id, multi, names, selMulti) : undefined;
+  const mvP = multi && !compareOn ? multiView(id, multi, names, selMulti, own) : undefined;
   mvP?.catch(() => {});
-  const relP = loadRelated(id, leading);
+  const relP = loadRelated(id, leading, own);
   const [o, srcs, pg] = await Promise.all([
     obsCall.then((value) => ({ value, error: undefined as unknown })).catch((error: unknown) => ({ value: undefined as ObservationsResult | undefined, error })),
     allSources().catch(() => []),
@@ -110,7 +114,7 @@ export default async function Page({ params, searchParams }: P) {
   const obs = multi ? undefined : o.value, error = o.error;
   const c = d.citation;
   const mv = await mvP;
-  const cmpData = compareOn && ml && cmp ? await loadCompare(id, d.title, ml, selMulti, cmp, str(sp.geo), names) : undefined;
+  const cmpData = compareOn && ml && cmp ? await loadCompare(id, d.title, ml, selMulti, cmp, str(sp.geo), names, viewer) : undefined;
   const chips = (cmp?.ids ?? []).map((cid) => {
     const s = cmpData?.series.find((x) => x.id === cid);
     return { id: cid, title: s?.title ?? cid, unit: s?.unit ?? "" };
@@ -333,7 +337,7 @@ export default async function Page({ params, searchParams }: P) {
           {chart && lineView && (!tabsOn || tab === "trend") && (
             <>
               <Suspense fallback={<TrendChart chart={chart} unusual={unusual} d={d} />}>
-                <MedianTrend chart={chart} unusual={unusual} d={d} pg={medFor} parentKey={parentKey} pgSel={pgSel} pgCountries={pgCountries}
+                <MedianTrend viewer={own} chart={chart} unusual={unusual} d={d} pg={medFor} parentKey={parentKey} pgSel={pgSel} pgCountries={pgCountries}
                   pgNoun={pgNoun} href={parentHref(id, strs(sp))} srcNote={srcNote} />
               </Suspense>
               {main && main.points.length < 5 && <p className="mt-2 text-xs text-muted-foreground">{sparseNote(main.points, chart.freq, c.source_name)}</p>}
@@ -375,10 +379,10 @@ const strs = (sp: SP): Record<string, string | undefined> => Object.fromEntries(
 
 type Rel = { hits: SeriesHit[]; stats: Record<string, SeriesStat> };
 /** Related series (a search on the title's first words) with their stats; never rejects. */
-const loadRelated = (id: string, leading: string): Promise<Rel> =>
-  search({ q: leading }).then(async (r) => {
+const loadRelated = (id: string, leading: string, viewer?: string | null): Promise<Rel> =>
+  search({ q: leading }, viewer).then(async (r) => {
     const hits = r.hits.filter((h) => h.series_id !== id).slice(0, 5);
-    return { hits, stats: await hitStats(hits.map((h) => h.series_id)) };
+    return { hits, stats: await hitStats(hits.map((h) => h.series_id), 60, viewer) };
   }).catch(() => ({ hits: [], stats: {} }));
 async function Related({ p, children }: { p: Promise<Rel>; children: (rel: Rel) => React.ReactNode }) {
   return <>{children(await p)}</>;
@@ -416,11 +420,11 @@ function TrendChart({ chart, unusual, d, med, medKey }: { chart: ChartData; unus
 }
 
 /** Country vs median: awaits the parent's per-period median (the slow query), then draws it dashed with its citation note. */
-async function MedianTrend({ chart, unusual, d, pg, parentKey, pgSel, pgCountries, pgNoun, href, srcNote }: {
-  chart: ChartData; unusual: ReturnType<typeof outliers> | null; d: SeriesDetail; pg: GeoInfo | null; parentKey: string;
+async function MedianTrend({ viewer, chart, unusual, d, pg, parentKey, pgSel, pgCountries, pgNoun, href, srcNote }: {
+  viewer: string | null; chart: ChartData; unusual: ReturnType<typeof outliers> | null; d: SeriesDetail; pg: GeoInfo | null; parentKey: string;
   pgSel: Record<string, string> | undefined; pgCountries: { geo: string }[]; pgNoun: string; href: string; srcNote: string;
 }) {
-  const medAll = pg ? await medianByPeriod(parentKey, pg, pgSel) : [];
+  const medAll = pg ? await medianByPeriod(parentKey, pg, pgSel, viewer) : [];
   const medPts = (medAll.at(-1)?.n ?? 0) >= 2 ? medAll : []; // a median of 1 country is just the country
   const medKey = medPts.length ? medianLabel(medPts.at(-1)!.n, isSubnational(pgCountries.map((r) => r.geo))) : null;
   return (

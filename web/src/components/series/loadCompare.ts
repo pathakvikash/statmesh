@@ -10,7 +10,8 @@ import type { CompareSeries } from "@/components/compare/CompareChart";
  * dominant dimension combination; the main series uses the page's dimension selection. Missing series are noted, not fatal.
  */
 export async function loadCompare(id: string, title: string, ml: GeoInfo, sel: Record<string, string> | undefined,
-  cmp: { ids: string[]; tooMany: boolean; rejected: string[] }, geoParam: string | undefined, names: Map<string, string>) {
+  cmp: { ids: string[]; tooMany: boolean; rejected: string[] }, geoParam: string | undefined, names: Map<string, string>, viewer?: string | null) {
+  const v = (x: string) => (x.startsWith("up_") ? viewer : null); // the owner's token only for private uploads; public ids stay cached
   const avail = ml.rows.filter((r) => !r.geo.startsWith("unmapped:")).map((r) => r.geo);
   const notes: string[] = [];
   if (cmp.tooMany) notes.push("Only 3 series can be compared; the first 3 are shown.");
@@ -19,7 +20,7 @@ export async function loadCompare(id: string, title: string, ml: GeoInfo, sel: R
   const extra: { id: string; title: string; info: GeoInfo; latest: Map<string, number> }[] = [];
   for (const cid of cmp.ids) {
     try {
-      const [info, det] = await Promise.all([geoLatest(cid), describe(cid).catch(() => null)]);
+      const [info, det] = await Promise.all([geoLatest(cid, undefined, v(cid)), describe(cid, v(cid)).catch(() => null)]);
       if (!info || !det) { notes.push(`No observations for ${cid}.`); continue; }
       extra.push({ id: cid, title: det.title, info, latest: latestMap(info) });
     } catch {
@@ -30,10 +31,10 @@ export async function loadCompare(id: string, title: string, ml: GeoInfo, sel: R
   // An explicit geo= wins (filtered to real geos as before); otherwise the geos every drawn series has.
   const defaults = extra.length ? defaultCompareGeos(new Map(drawn.map((d) => [d.id, d.latest])), id) : defaultGeos(ml.rows, 3);
   const geos = parseGeoParam(geoParam, avail, defaults);
-  const series: CompareSeries[] = [{ id, title, unit: unitLabel(ml.unit, ml.unitMult), freq: ml.freq, points: await geoRows(id, ml, geos, sel) }];
+  const series: CompareSeries[] = [{ id, title, unit: unitLabel(ml.unit, ml.unitMult), freq: ml.freq, points: await geoRows(id, ml, geos, sel, v(id)) }];
   for (const e of extra) {
     try {
-      series.push({ id: e.id, title: e.title, unit: unitLabel(e.info.unit, e.info.unitMult), freq: e.info.freq, points: await geoRows(e.id, e.info, geos) });
+      series.push({ id: e.id, title: e.title, unit: unitLabel(e.info.unit, e.info.unitMult), freq: e.info.freq, points: await geoRows(e.id, e.info, geos, undefined, v(e.id)) });
     } catch {
       notes.push(`Could not load ${e.id}.`);
     }
