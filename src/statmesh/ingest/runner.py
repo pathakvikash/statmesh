@@ -9,8 +9,10 @@ neither the old nor the new manifest are deleted (readers may still hold the old
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
+import shutil
 import sys
 import uuid
 from collections.abc import Collection, Iterable
@@ -175,6 +177,33 @@ def _stored_chunks(catalog: Catalog, st: Storage, source_id: str, dataset_id: st
 
 def _paths(m: dict) -> set[str]:
     return {p for sec in ("obs", "vintages", "tables", "cache") for v in m[sec].values() for p in v}
+
+
+def remove_dataset(source_id: str, dataset_id: str, settings: Settings, catalog: Catalog) -> None:
+    """Drop one dataset's data: manifest entries, obs/tables/raw dirs, cache parts, catalog rows.
+    Raises DatasetBusy while an ingest of it runs."""
+    st, s, d = Storage(settings.data_dir), source_id, dataset_id
+    key = f"{s}/{d}"
+    with _lock(st, f"{s}__{d}"):
+        parts = [r["part_path"] for r in catalog._all(
+            "SELECT part_path FROM cache_entries WHERE source_id=? AND dataset_id=?", (s, d))]  # fmt: skip
+        with st.update_manifest() as m:
+            parts += m["cache"].pop(key, [])
+            for sec in ("obs", "vintages", "cut"):
+                m.get(sec, {}).pop(key, None)
+            names = list(m["tables"])
+            for name in names:
+                m["tables"][name] = [
+                    p for p in m["tables"][name] if not p.startswith(f"tables/{name}/{s}/{d}/")
+                ]
+        dirs = [f"obs/{s}/{d}", f"raw/{s}/{d}"] + [f"tables/{n}/{s}/{d}" for n in names]
+        for rel in dirs:
+            shutil.rmtree(st.abs(rel), ignore_errors=True)
+            with contextlib.suppress(OSError):  # the source folder, once its last dataset is gone
+                st.abs(rel).parent.rmdir()
+        for p in parts:
+            st.abs(p).unlink(missing_ok=True)
+        catalog.delete_dataset(s, d)
 
 
 def ingest(

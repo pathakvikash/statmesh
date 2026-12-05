@@ -42,6 +42,8 @@ def _roots(settings: Settings) -> list[Path]:
     roots = [BUNDLED_DIR]
     if settings.connectors_dir:  # the operator's folder wins over a bundled connector
         roots.insert(0, Path(settings.connectors_dir))
+    if settings.mode != "hosted":  # uploaded files; last, so they never shadow a bundled id
+        roots.append(settings.data_dir / "user_connectors")
     return roots
 
 

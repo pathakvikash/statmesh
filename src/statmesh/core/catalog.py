@@ -455,6 +455,13 @@ class Catalog:
             for t in ("series", "lineage", "jobs", "cache_entries", "datasets"):
                 c.execute(f"DELETE FROM {t} WHERE source_id=? AND dataset_id=?", a)
 
+    def delete_source(self, source_id: str) -> None:
+        """Remove a source's remaining rows; the caller deletes its datasets first (FKs are on)."""
+        with self._tx() as c:
+            for t in ("codelists", "rate_usage"):
+                c.execute(f"DELETE FROM {t} WHERE source_id=?", (source_id,))
+            c.execute("DELETE FROM sources WHERE id=?", (source_id,))
+
     def delete_cache(self, key: str) -> None:
         with self._tx() as c:
             c.execute("DELETE FROM cache_entries WHERE key=?", (key,))

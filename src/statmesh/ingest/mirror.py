@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sys
 
 from statmesh.core.catalog import Catalog
 from statmesh.core.connector import list_connectors, load_connector
 from statmesh.core.models import Manifest
 from statmesh.core.storage import Storage
-from statmesh.ingest.runner import _settings_or_none, ingest, open_catalog
+from statmesh.ingest.runner import (
+    _settings_or_none,
+    ingest,
+    open_catalog,
+    remove_dataset,
+)
 from statmesh.settings import Settings
 
 
@@ -57,21 +61,7 @@ def prune(
     if dry_run or not todo:
         return [f"{s}/{d}" for s, d in todo]
     for s, d in todo:
-        key = f"{s}/{d}"
-        parts = [r["part_path"] for r in catalog._all(
-            "SELECT part_path FROM cache_entries WHERE source_id=? AND dataset_id=?", (s, d))]  # fmt: skip
-        with st.update_manifest() as m:
-            parts += m["cache"].pop(key, [])
-            for sec in ("obs", "vintages", "cut"):
-                m.get(sec, {}).pop(key, None)
-            for name, ps in m["tables"].items():
-                m["tables"][name] = [p for p in ps if not p.startswith(f"tables/{name}/{s}/{d}/")]
-        dirs = [f"obs/{s}/{d}", f"raw/{s}/{d}"] + [f"tables/{n}/{s}/{d}" for n in mf["tables"]]
-        for rel in dirs:
-            shutil.rmtree(st.abs(rel), ignore_errors=True)
-        for p in parts:
-            st.abs(p).unlink(missing_ok=True)
-        catalog.delete_dataset(s, d)
+        remove_dataset(s, d, settings, catalog)
     return [f"{s}/{d}" for s, d in todo]
 
 
