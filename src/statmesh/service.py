@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import difflib
+import gzip
+import ipaddress
 import json
 import os
 import re
+import shutil
+import socket
 import threading
+import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from functools import cache
 from importlib import resources
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -32,11 +40,13 @@ from statmesh.core.api_models import (
     SqlResult,
 )
 from statmesh.core.connector import load_connector
+from statmesh.core.generic.file import robots_ok
 from statmesh.core.geo import find_geos_in_text
-from statmesh.core.http import get_http
+from statmesh.core.http import HttpClient, get_http
 from statmesh.core.licence import can_serve
-from statmesh.core.models import FetchRequest
+from statmesh.core.models import FetchRequest, Licence, Manifest
 from statmesh.core.storage import Storage
+from statmesh.ingest import uploads
 from statmesh.ingest.ondemand import fetch_on_demand
 from statmesh.query import QueryEngine
 from statmesh.search.search import SEARCH_POOL, dataset_info, search, series_topics
@@ -993,3 +1003,156 @@ def _graph(expand: str | None) -> GraphResult:
     else:
         raise KeyError(f"Unknown graph node: {expand}")
     return GraphResult(nodes=nodes[:GRAPH_CAP], edges=edges, truncated=trunc, cap=GRAPH_CAP)
+
+
+# ---- data uploads (self-host only; the REST router in api/uploads.py is a thin wrapper) ----------
+
+_upload_transport = None  # tests swap in an httpx.MockTransport for URL import
+
+
+class UploadTooLarge(Exception):
+    pass
+
+
+def _upload_settings() -> Settings:
+    s = _engine().settings
+    if s.mode == "hosted":
+        raise KeyError("not found")
+    return s
+
+
+_V4_IN_V6 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96"))
+
+
+def _scrub(s: Settings, msg: str) -> str:
+    """Error text without the server's file paths (file.py prefixes errors with the file:// URL)."""
+    msg = re.sub(r"file://\S*?/uploads/[0-9a-f]{12}/(raw\.\w+)", r"\1", msg)
+    for root in {str(s.data_dir.resolve()), str(s.data_dir)}:
+        msg = msg.replace(root, "<data_dir>")
+    return msg
+
+
+@contextmanager
+def _upload_errors(s: Settings) -> Iterator[None]:
+    try:
+        yield
+    except (zipfile.BadZipFile, gzip.BadGzipFile, EOFError) as e:  # a corrupt file, not a 500
+        raise ValueError(_scrub(s, f"cannot read the file: {e}")) from None
+    except ValueError as e:
+        if (msg := _scrub(s, str(e))) != str(e):
+            raise ValueError(msg) from None
+        raise
+
+
+def _check_public_host(host: str) -> None:
+    # ponytail: redirect hops are not re-checked (and DNS can change after this check)
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        raise ValueError(f"cannot resolve host {host!r}") from None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.version == 6 and any(ip in n for n in _V4_IN_V6):  # NAT64 / IPv4-compatible
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if not ip.is_global:
+            raise ValueError(f"{host!r} resolves to a non-public address; refusing")
+
+
+async def save_upload(filename: str, stream, content_length: int | None = None) -> dict:
+    s = _upload_settings()
+    cap = s.upload_max_mb << 20
+    if content_length is not None and content_length > cap:
+        raise UploadTooLarge(f"file exceeds {s.upload_max_mb} MB")
+    upload_id, raw = uploads.start_upload(s.data_dir, filename)
+    n = 0
+    try:
+        # ponytail: blocking writes on the event loop; fine for localhost use
+        with open(raw, "wb") as f:  # noqa: ASYNC230
+            async for b in stream:
+                n += len(b)
+                if n > cap:
+                    raise UploadTooLarge(f"file exceeds {s.upload_max_mb} MB")
+                f.write(b)
+        if n == 0:
+            raise ValueError("empty file")
+    except BaseException:
+        shutil.rmtree(raw.parent, ignore_errors=True)
+        try:
+            raw.parent.parent.rmdir()  # the uploads dir itself, if now empty
+        except OSError:
+            pass
+        raise
+    return {"upload_id": upload_id, "filename": Path(filename).name[:200], "size": n}
+
+
+def fetch_upload_url(url: str) -> dict:
+    s = _upload_settings()
+    p = urlsplit(url)
+    if p.scheme != "https" or not p.hostname:
+        raise ValueError("only https:// URLs are supported")
+    _check_public_host(p.hostname)
+    upload_id, raw = uploads.start_upload(s.data_dir, p.path)
+    man = Manifest(id="uploads", name="uploads", kind="file", licence=Licence(
+        name="Private upload", url="", redistribute="no", attribution="upload"))  # fmt: skip
+    http = HttpClient(man, s, None, transport=_upload_transport)
+    try:
+        if not robots_ok(url, http):
+            raise ValueError("robots.txt forbids fetching this URL")
+        try:
+            http.download(url, raw, max_bytes=s.upload_max_mb << 20)
+        except ValueError as e:
+            if "exceeds" in str(e):
+                raise UploadTooLarge(f"file exceeds {s.upload_max_mb} MB") from None
+            raise
+    except BaseException:
+        shutil.rmtree(raw.parent, ignore_errors=True)
+        raise
+    finally:
+        http._client.close()
+    return {"upload_id": upload_id, "filename": Path(p.path).name[:200], "size": raw.stat().st_size}
+
+
+def preview_upload(upload_id: str, sheet: str | None = None, skip_rows: int = 0) -> dict:
+    s = _upload_settings()
+    with _upload_errors(s):
+        header, rows = uploads.read_sample(
+            s.data_dir, upload_id, sheet=sheet, skip_rows=skip_rows, n=500
+        )
+    mapping = uploads.guess_mapping(header, rows)
+    msg = "years as columns are not supported; reshape to long format"
+    return {"header": header, "rows": rows[:50], "mapping": mapping,
+            "wide_years_message": msg if mapping["wide_years"] else None}  # fmt: skip
+
+
+def check_upload_mapping(upload_id: str, mapping: dict, geo_fixes: dict[str, str]) -> dict:
+    s = _upload_settings()
+    with _upload_errors(s):
+        return uploads.dry_run(s, upload_id, mapping, geo_fixes)
+
+
+def ingest_upload(upload_id: str, mapping: dict, geo_fixes: dict[str, str], name: str) -> dict:
+    s = _upload_settings()
+    with _upload_errors(s):
+        report = uploads.dry_run(s, upload_id, mapping, geo_fixes)  # validates before any write
+        sid = uploads.write_connector(s, upload_id, mapping, geo_fixes, name)
+        return {**report, **uploads.ingest_upload(s, sid)}
+
+
+def list_uploads() -> list[dict]:
+    s = _upload_settings()
+    rows = uploads.list_uploads(s)
+    for r in rows:
+        r["last_error"] = r["last_error"] and _scrub(s, r["last_error"])
+    return rows
+
+
+def delete_upload(upload_or_source_id: str) -> None:
+    s = _upload_settings()
+    if upload_or_source_id.startswith("up_"):
+        return uploads.delete_upload(s, upload_or_source_id)
+    d = uploads.upload_dir(s.data_dir, upload_or_source_id)  # KeyError unless 12 hex
+    sid = uploads._meta(d).get("source_id")  # KeyError if no such upload
+    if sid and (s.data_dir / "user_connectors" / sid).is_dir():
+        return uploads.delete_upload(s, sid)
+    shutil.rmtree(d)

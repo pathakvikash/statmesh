@@ -18,7 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict
 
 from statmesh import orrery, service
-from statmesh.api import export_csv, ops, shares
+from statmesh.api import export_csv, ops, shares, uploads
 from statmesh.core.api_models import (
     GraphResult,
     ObservationsResult,
@@ -30,6 +30,7 @@ from statmesh.core.api_models import (
     SqlResult,
 )
 from statmesh.core.http import MissingKey
+from statmesh.ingest import runner
 from statmesh.mcp_server import build_server
 from statmesh.query import SqlTimeout
 from statmesh.sandbox import PythonResult
@@ -248,7 +249,11 @@ def create_app() -> FastAPI:
     app.add_exception_handler(TimeoutError, lambda r, e: err(504, e))
     app.add_exception_handler(MissingKey, lambda r, e: err(503, e))
 
+    app.add_exception_handler(runner.DatasetBusy, lambda r, e: err(409, e))
+    app.add_exception_handler(service.UploadTooLarge, lambda r, e: err(413, e))
     app.include_router(shares.router)
+    if settings.mode != "hosted":
+        app.include_router(uploads.router)
     app.include_router(export_csv.router)
     app.include_router(ops.readyz_router(lambda: service._engine().settings))
 

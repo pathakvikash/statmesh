@@ -25,7 +25,7 @@ def seed_jobs(catalog: Catalog, connectors: dict[str, Connector], now: datetime)
     due immediately; otherwise its first run is the next cron slot. Existing jobs are untouched."""
     for sid, c in connectors.items():
         m = c.manifest
-        if m.core_datasets and not m.refresh.schedule:
+        if m.core_datasets and not m.refresh.schedule and not m.options.get("upload"):
             print(
                 f"scheduler: {sid} has core_datasets but no refresh.schedule; never refreshed",
                 file=sys.stderr,
