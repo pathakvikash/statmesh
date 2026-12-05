@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from statmesh import orrery, service
 from statmesh.api import export_csv, ops, shares, uploads
+from statmesh.api.viewer import Viewer
 from statmesh.core.api_models import (
     GraphResult,
     ObservationsResult,
@@ -215,11 +216,14 @@ def create_app() -> FastAPI:
 
     max_age = service._engine().settings.cache_max_age_s
     cors = service._engine().settings.cors_origins
+    per_user = settings.mode == "hosted" and settings.hosted_uploads  # else the header is ignored
 
     @app.middleware("http")
     async def cache_control(request: Request, call_next):
         r = await call_next(request)
-        if "cache-control" not in r.headers:  # a route may set its own
+        if per_user and "x-statmesh-user" in request.headers:  # never in a shared cache
+            r.headers["Cache-Control"] = "private, no-store"
+        elif "cache-control" not in r.headers:  # a route may set its own
             p = request.url.path
             public = (request.method == "GET" and r.status_code == 200 and max_age > 0
                       and p not in ("/healthz", "/readyz") and not p.startswith("/mcp"))  # fmt: skip
@@ -230,6 +234,8 @@ def create_app() -> FastAPI:
                 public and cors
             ):  # the body can differ per Origin (CORS headers), so shared caches key on it
                 r.headers.append("Vary", "Origin")
+            if public and per_user:  # an anonymous answer must not be served to an owner
+                r.headers.append("Vary", "x-statmesh-user")
         return r
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)  # inner to CORS and request context
@@ -250,9 +256,19 @@ def create_app() -> FastAPI:
     app.add_exception_handler(MissingKey, lambda r, e: err(503, e))
 
     app.add_exception_handler(runner.DatasetBusy, lambda r, e: err(409, e))
-    app.add_exception_handler(service.UploadTooLarge, lambda r, e: err(413, e))
+    app.add_exception_handler(service.UploadTooLarge, lambda r, e: err(413, e))  # and Quota
+    app.add_exception_handler(service.NotSignedIn, lambda r, e: err(401, e))
+    app.add_exception_handler(
+        service.UploadBusy,
+        lambda r, e: JSONResponse({"detail": str(e)}, 429, {"Retry-After": "5"}),
+    )
+    app.add_exception_handler(service.UploadStoreError, lambda r, e: err(502, e))
+    app.add_exception_handler(
+        service.UploadRateLimited,
+        lambda r, e: JSONResponse({"detail": str(e)}, 429, {"Retry-After": str(e.retry_after)}),
+    )
     app.include_router(shares.router)
-    if settings.mode != "hosted":
+    if settings.mode != "hosted" or settings.hosted_uploads:
         app.include_router(uploads.router)
     app.include_router(export_csv.router)
     app.include_router(ops.readyz_router(lambda: service._engine().settings))
@@ -275,7 +291,7 @@ def create_app() -> FastAPI:
                start_year: int | None = None, end_year: int | None = None,
                updated_since: str | None = None, redistribute: str | None = None,
                limit: int = Query(10, ge=1, le=service.MAX_SEARCH),
-               offset: int = Query(0, ge=0)) -> SearchResult:  # fmt: skip
+               offset: int = Query(0, ge=0), *, viewer: Viewer = None) -> SearchResult:  # fmt: skip
         """`source` and `topic` repeat or take a comma list (any-of). `q` may be empty when a
         filter is set. `start_year`/`end_year`: coverage overlaps; `updated_since`: YYYY-MM-DD;
         `redistribute`: yes|review|no. `offset` pages: pass next_offset until it is null."""
@@ -283,7 +299,7 @@ def create_app() -> FastAPI:
             return service.search_series(
                 q, geo=geo, freq=freq, source=source, topic=topic, start_year=start_year,
                 end_year=end_year, updated_since=updated_since, redistribute=redistribute,
-                limit=limit, offset=offset,
+                limit=limit, offset=offset, viewer=viewer,
             )  # fmt: skip
         except service.OffsetBeyondPool as e:
             raise HTTPException(422, str(e)) from e
@@ -303,8 +319,8 @@ def create_app() -> FastAPI:
         return service.describe_schema()
 
     @app.post("/query")
-    def query(body: SqlRequest) -> SqlResult:
-        return service.run_sql(body.sql)
+    def query(body: SqlRequest, viewer: Viewer = None) -> SqlResult:
+        return service.run_sql(body.sql, viewer)
 
     if service.python_enabled():  # absent route -> 404 when disabled
 
@@ -322,7 +338,7 @@ def create_app() -> FastAPI:
                      geo: str | None = None,
                      limit: int | None = Query(None, ge=1, le=service.MAX_LIMIT),
                      offset: int = Query(0, ge=0),
-                     filter: list[str] = _FILTER):  # fmt: skip
+                     filter: list[str] = _FILTER, *, viewer: Viewer = None):  # fmt: skip
         """`filter=key=value`, repeatable (e.g. filter=partner=USA&filter=hs=85): connector
         filters for on-demand fetches of remote datasets. `offset` pages: pass next_offset
         until it is null. `truncated`: more rows follow at next_offset. `partial` with a `warning`
@@ -335,6 +351,7 @@ def create_app() -> FastAPI:
             limit=limit,
             filters=service.parse_filters(filter),
             offset=offset,
+            viewer=viewer,
         )
         headers = {"Retry-After": str(int(r.retry_after) + 1)} if r.retry_after else None
         return JSONResponse(r.model_dump(mode="json"), CODES.get(r.status, 200), headers)
@@ -351,8 +368,8 @@ def create_app() -> FastAPI:
         return service.related_series(series_id, geo=geo, limit=limit)
 
     @app.get("/series/{series_id:path}")
-    def series(series_id: str) -> SeriesDetail:
-        return service.describe_series(series_id)
+    def series(series_id: str, viewer: Viewer = None) -> SeriesDetail:
+        return service.describe_series(series_id, viewer=viewer)
 
     @app.get("/.well-known/orrery-app.json", include_in_schema=False)
     def orrery_manifest(request: Request) -> JSONResponse:

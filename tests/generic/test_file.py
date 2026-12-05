@@ -260,7 +260,7 @@ def test_per_indicator_units_and_robots_helper(tmp_path):
     assert {r["indicator_id"]: r["unit"] for r in rows} == {"m": "men", "f": "n"}
 
     class H:
-        def get(self, url):
+        def get(self, url, **kw):
             class R:
                 text = "User-agent: *\nDisallow: /"
 

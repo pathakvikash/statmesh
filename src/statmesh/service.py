@@ -6,6 +6,7 @@ import difflib
 import gzip
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -1081,6 +1082,7 @@ def _graph(expand: str | None) -> GraphResult:
 # `viewer` (verified owner id) is required (NotSignedIn), every id must be the viewer's (KeyError),
 # files live in a private object store and are restored lazily per viewer (ensure_hydrated).
 
+_log = logging.getLogger(__name__)
 _upload_transport = None  # tests swap in an httpx.MockTransport for URL import
 _upload_store = None  # tests swap in an S3Store over a fake transport; None -> S3Store.from_env()
 _hydrated: set[str] = set()
@@ -1088,6 +1090,7 @@ _hydrate_lock = threading.Lock()
 _hydrate_locks: dict[str, threading.Lock] = {}
 _upload_gate = threading.BoundedSemaphore(1)  # hosted: one heavy upload job at a time
 MAX_PENDING = 3
+HYDRATE_WAIT_S = 3.0
 
 
 class UploadTooLarge(Exception):
@@ -1147,20 +1150,38 @@ def _store_errors() -> Iterator[None]:
         raise UploadStoreError(f"object store error: {type(e).__name__}") from None
 
 
-def ensure_hydrated(viewer: str | None) -> None:
+def ensure_hydrated(viewer: str | None, *, strict: bool = True) -> None:
     """Hosted uploads: restore `viewer`'s uploads from the bucket once per process (call before
-    owner reads). No-op otherwise. Raises UploadStoreError; a failure is retried on the next call."""
+    owner reads). No-op otherwise. Waits at most HYDRATE_WAIT_S for another hydrate or upload job.
+    strict (upload routes): busy -> UploadBusy, store failure -> UploadStoreError. Not strict (read
+    routes): log and return, so a bucket outage or a long ingest never breaks public reads; the
+    owner just doesn't see uploads yet. Either way the next call retries."""
     s = _engine().settings
     if not (viewer and s.mode == "hosted" and s.hosted_uploads) or viewer in _hydrated:
         return
     with _hydrate_lock:
         lock = _hydrate_locks.setdefault(viewer, threading.Lock())
-    with lock:
-        if viewer in _hydrated:
-            return
-        with _store_errors():
-            uploads.hydrate(s, _store(), viewer)
-        _hydrated.add(viewer)
+    try:
+        if not lock.acquire(timeout=HYDRATE_WAIT_S):
+            raise UploadBusy("your uploads are still being restored; retry shortly")
+        try:
+            if viewer in _hydrated:
+                return
+            # bounded: cold-start restores never run beside an ingest, nor stall a read for one
+            if not _upload_gate.acquire(timeout=HYDRATE_WAIT_S):
+                raise UploadBusy("another upload is being processed; retry shortly")
+            try:
+                with _store_errors():
+                    uploads.hydrate(s, _store(), viewer)
+            finally:
+                _upload_gate.release()
+            _hydrated.add(viewer)
+        finally:
+            lock.release()
+    except Exception as e:
+        if strict:
+            raise
+        _log.warning("hydrate skipped for this request: %s", e)
 
 
 def _owner_ctx(viewer: str | None, upload_id: str | None = None) -> tuple[Settings, str | None]:

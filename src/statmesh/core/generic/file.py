@@ -273,12 +273,17 @@ def _local_file(url: str, cap: int) -> Path:
     return path
 
 
+ROBOTS_MAX_BYTES = 512 << 10
+
+
 def robots_ok(url: str, http: HttpClient) -> bool:
     p = urlsplit(url)
     try:
-        body = http.get(f"{p.scheme}://{p.netloc}/robots.txt").text
+        body = http.get(f"{p.scheme}://{p.netloc}/robots.txt", max_bytes=ROBOTS_MAX_BYTES).text
     except httpx.HTTPError:
         return True  # no robots.txt: allowed
+    except ValueError:
+        return False  # over the cap: not a real robots.txt; refuse rather than guess
     rp = RobotFileParser()
     rp.parse(body.splitlines())
     return rp.can_fetch("statmesh", url)

@@ -163,6 +163,7 @@ def test_rate_limit_and_busy(env, monkeypatch):
     with pytest.raises(service.UploadRateLimited) as e:
         save()
     assert e.value.retry_after > 0
+    service.ensure_hydrated(B)  # hydration waits for the gate; do it before holding it
     assert service._upload_gate.acquire(blocking=False)
     try:
         uid = save(viewer=B)["upload_id"]

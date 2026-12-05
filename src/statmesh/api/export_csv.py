@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from statmesh import service
+from statmesh.api.viewer import Viewer
 from statmesh.export import csv_chunks
 
 router = APIRouter()
@@ -23,12 +24,17 @@ def _latin1(s: str) -> str:  # header values must survive latin-1 and hold no li
 
 @router.get("/series/{series_id:path}/observations.csv")
 def observations_csv(series_id: str, start: date | None = None, end: date | None = None,
-                     geo: str | None = None, filter: list[str] = _FILTER):  # fmt: skip
+                     geo: str | None = None, filter: list[str] = _FILTER, *, viewer: Viewer = None):  # fmt: skip
     """Streams `text/csv` (CRLF, header row). At most STATMESH_EXPORT_MAX_ROWS rows are sent and the
     stream just ends there, so the cap is announced up front in `X-Statmesh-Row-Cap`; compare it
     with the row count you received. Errors use the observations JSON body with 403/404/429 (Retry-After)."""
     r = service.stream_observations(
-        series_id, start=start, end=end, geo=geo, filters=service.parse_filters(filter)
+        series_id,
+        start=start,
+        end=end,
+        geo=geo,
+        filters=service.parse_filters(filter),
+        viewer=viewer,
     )
     if not hasattr(r, "batches"):
         h = {"Retry-After": str(int(r.retry_after) + 1)} if r.retry_after else None

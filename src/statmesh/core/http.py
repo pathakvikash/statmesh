@@ -98,6 +98,27 @@ class _Limiter:
             time.sleep(wait)
 
 
+ERROR_BODY_CAP = 64 << 10
+
+
+def _capped(r: httpx.Response, cap: int) -> tuple[httpx.Response, bool]:
+    """Read at most `cap` decoded bytes of a streamed response -> (buffered copy, was_cut)."""
+    body = bytearray()
+    for b in r.iter_bytes():
+        body += b
+        if len(body) > cap:
+            break
+    h = {
+        k: v
+        for k, v in r.headers.items()
+        if k.lower() not in ("content-encoding", "content-length")
+    }
+    return (
+        httpx.Response(r.status_code, headers=h, content=bytes(body[:cap]), request=r.request),
+        len(body) > cap,
+    )
+
+
 class HttpClient:
     def __init__(
         self,
@@ -143,7 +164,9 @@ class HttpClient:
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         cache_ttl_s: int | None = None,
+        max_bytes: int | None = None,
     ) -> httpx.Response:
+        """With `max_bytes`, a success body larger than that raises ValueError (never fully read)."""
         cache_file = self._cache_file(url, params, headers) if cache_ttl_s else None
         if (
             cache_file
@@ -155,7 +178,21 @@ class HttpClient:
             return httpx.Response(
                 200, content=body, headers=hdrs, request=httpx.Request("GET", url)
             )
-        resp = self._retrying(lambda: self._send("GET", url, params=params, headers=headers))
+        if max_bytes is None:
+            resp = self._retrying(lambda: self._send("GET", url, params=params, headers=headers))
+        else:
+
+            def attempt() -> httpx.Response:
+                r = self._send("GET", url, params=params, headers=headers, stream=True)
+                try:
+                    out, over = _capped(r, max_bytes)
+                finally:
+                    r.close()
+                if over and out.is_success:
+                    raise ValueError(f"response exceeds {max_bytes} bytes; refusing")
+                return out
+
+            resp = self._retrying(attempt)
         if cache_file:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = cache_file.with_name(cache_file.name + ".tmp")
@@ -201,7 +238,9 @@ class HttpClient:
                                 raise ValueError(f"download exceeds {max_bytes >> 20} MB; refusing")
                             f.write(b)
                 else:
-                    r.read()
+                    out = _capped(r, ERROR_BODY_CAP)[0]  # an error page may be huge; keep a prefix
+                    r.close()
+                    r = out
             finally:
                 r.close()
             return r
