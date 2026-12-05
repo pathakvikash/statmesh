@@ -21,7 +21,9 @@ def _owner(token: str | None) -> str | None:
         raise HTTPException(401, "invalid user token") from None
 
 
-async def _read_viewer(x_statmesh_user: Annotated[str | None, Header()] = None) -> str | None:
+async def _read_viewer(
+    x_statmesh_user: Annotated[str | None, Header(include_in_schema=False)] = None,
+) -> str | None:
     """Read routes: best-effort restore of the owner's uploads (bounded wait; a bucket outage or
     a busy gate is logged and skipped, never a 502/429 on a read)."""
     viewer = _owner(x_statmesh_user)
@@ -30,7 +32,9 @@ async def _read_viewer(x_statmesh_user: Annotated[str | None, Header()] = None) 
     return viewer
 
 
-async def _upload_viewer(x_statmesh_user: Annotated[str | None, Header()] = None) -> str | None:
+async def _upload_viewer(
+    x_statmesh_user: Annotated[str | None, Header(include_in_schema=False)] = None,
+) -> str | None:
     """Upload routes: no restore here; service._owner_ctx hydrates strictly (502 / 429)."""
     return _owner(x_statmesh_user)
 

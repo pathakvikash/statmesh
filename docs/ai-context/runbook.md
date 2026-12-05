@@ -147,9 +147,9 @@ Off by default. Per user: private, owner-only, never mirrored, 4 MB per file.
    must already work (`AUTH_*`, `STATMESH_SITE_URL`).
 5. Turn the flag on in both: `STATMESH_HOSTED_UPLOADS=1` on Render, then Vercel; redeploy both. The API
    refuses to start with the flag on and a missing secret or `STATMESH_S3_*` var.
-6. Verify: `GET <web>/api/uploads` with no cookie -> 401; anonymous `GET <api>/uploads` -> 401 or 404;
-   signed in, upload a small CSV on `/add`, see it on `/search`; open the site in a private window
-   and confirm it is absent.
+6. Verify: `GET <web>/api/uploads` with no cookie -> 401; anonymous `GET <api>/uploads` -> 401
+   (404 means the API flag is off); signed in, upload a small CSV on `/add`, see it on `/search`;
+   open the site in a private window and confirm it is absent.
 7. Off again: unset the flag on both; uploads in the bucket stay until deleted there.
 
 ## Troubleshooting

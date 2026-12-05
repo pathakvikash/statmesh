@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, date, datetime
 
 import pyarrow as pa
@@ -220,6 +221,8 @@ def test_openapi_has_response_models(client):
     assert {"SourceStatus", "ObservationsResult"} <= set(s["components"]["schemas"])
     ok = s["paths"]["/series/{series_id}/observations"]["get"]["responses"]
     assert {"200", "403", "404", "429"} <= set(ok)
+    # the web proxy's x-statmesh-user header is internal: never advertised (ChatGPT Actions import this)
+    assert "x-statmesh-user" not in json.dumps(s).lower()
 
 
 def test_mcp_disallowed_host_is_421(tmp_path):

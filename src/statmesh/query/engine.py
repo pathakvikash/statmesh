@@ -128,7 +128,6 @@ class QueryEngine:
     def _build(self) -> duckdb.DuckDBPyConnection:
         st, cat = self.storage, self.catalog
         hosted = self.settings.mode == "hosted" or self.owner is not None
-        own = cat.licence_index().owner
         con = duckdb.connect()
         con.execute("SET GLOBAL TimeZone='UTC'")  # plain SET does not reach cursors
         con.execute("SET autoload_known_extensions=false")
@@ -149,6 +148,7 @@ class QueryEngine:
         denied: list[str] = []  # series_keys not servable (hosted), inside served datasets
         src_ok: set[str] | None = None
         if hosted:
+            own = cat.licence_index().owner  # self-host never needs it
 
             def serv(r: dict) -> bool:
                 o = own(r.get("source_id") or r["id"])
