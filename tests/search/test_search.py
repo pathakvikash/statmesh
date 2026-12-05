@@ -303,3 +303,12 @@ def test_birth_rate_finds_fertility_and_leads_with_crude_birth_rate(tmp_path):
     assert (
         "fertility" in synonyms()["birth rate"] and "birth rate" in synonyms()["crude birth rate"]
     )
+
+
+def test_exact_headline_beats_home_source_boost():
+    rows = [
+        _row("Worker population ratio", source_id="mospi"),
+        _row("Population, total", source_id="worldbank"),
+    ]
+    out = _rerank(rows, _concepts("population total"), None, frozenset({"IND"}))
+    assert out[0]["source_id"] == "worldbank"

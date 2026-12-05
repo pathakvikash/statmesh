@@ -1,13 +1,13 @@
 # Benchmark report
 
-200 questions on the fixture catalog (offline; it tests the plumbing, not real coverage). Generated 2026-11-22.
+200 questions on the fixture catalog (offline; it tests the plumbing, not real coverage). Generated 2026-12-05.
 
 | metric | value | threshold |
 |---|---|---|
-| recall_at_5 | 0.895 | 0.80 |
-| answerable | 0.895 | 0.80 |
-| cited | 0.895 | 0.80 |
-| answer_rate | 0.895 | 0.80 |
+| recall_at_5 | 0.890 | 0.80 |
+| answerable | 0.890 | 0.80 |
+| cited | 0.890 | 0.80 |
+| answer_rate | 0.890 | 0.80 |
 
 ## By source
 
@@ -31,7 +31,7 @@
 | sec_edgar | 6 | 1.00 | 1.00 | 1.00 | 1.00 |
 | unsdg | 5 | 0.60 | 0.60 | 0.60 | 0.60 |
 | who_gho | 35 | 0.89 | 0.89 | 0.89 | 0.89 |
-| worldbank | 25 | 0.96 | 0.96 | 0.96 | 0.96 |
+| worldbank | 25 | 0.92 | 0.92 | 0.92 | 0.92 |
 
 ## By topic
 
@@ -40,21 +40,22 @@
 | Companies | 10 | 1.00 | 1.00 | 1.00 | 1.00 |
 | Economy | 44 | 0.86 | 0.86 | 0.86 | 0.86 |
 | Energy | 10 | 0.70 | 0.70 | 0.70 | 0.70 |
-| Environment | 10 | 0.90 | 0.90 | 0.90 | 0.90 |
+| Environment | 10 | 0.80 | 0.80 | 0.80 | 0.80 |
 | Health | 52 | 0.90 | 0.90 | 0.90 | 0.90 |
 | Labour | 24 | 0.96 | 0.96 | 0.96 | 0.96 |
 | Population | 11 | 0.91 | 0.91 | 0.91 | 0.91 |
 | Prices | 26 | 0.85 | 0.85 | 0.85 | 0.85 |
 | Trade | 13 | 1.00 | 1.00 | 1.00 | 1.00 |
 
-## Questions that did not pass (21)
+## Questions that did not pass (22)
 
 - b001 (miss): How many people in India die every year because of outdoor air pollution? | want who_gho:gho:AIR_41 | got who_gho:gho:AIR_50, who_gho:gho:AIR_51, who_gho:gho:AIR_52, who_gho:gho:AIR_5, who_gho:gho:AIR_42
 - b006 (miss): mortality rate of teenagers aged 10 to 19 in India | want who_gho:gho:CHILDMORT10TO19 | got who_gho:gho:asfr1, who_gho:gho:CHILDMORT_MORTALITY_10TO14, who_gho:gho:CHILDMORT5TO14, who_gho:gho:DEATHADO, who_gho:gho:FOODBORNE_DTH_100K_GE5
 - b018 (miss): How many MRI machines does South Africa have per million people? | want who_gho:gho:DEVICES08 | got who_gho:gho:EQ_CONDOMUSE, who_gho:gho:E23_vending_machines, who_gho:gho:E21_vending_machines, who_gho:gho:ASSISTIVETECH_Q02, who_gho:gho:GDO_q10x2_HOSUE
 - b027 (miss): death rate of 10 to 19 year olds in Brazil | want who_gho:gho:CHILDMORT10TO19 | got who_gho:gho:DEATHADO, who_gho:gho:CHILDMORT5TO14, cdc_data:9bhg-hcku, cdc_data:nr4s-juj3, cdc_data:hk9y-quqm
 - b043 (miss): How many French deaths can be blamed on drinking? | want owid:grapher:alcohol-attributable-fraction-of-mortality | got owid:grapher:deaths-from-drowning-ghe, owid:grapher:deaths-from-snakebite-envenoming, open_canada:ce99c2c9-c224-43eb-aef0-1f379b70c91d, eurostat:HLTH_EHIS_FV5E, who_gho:gho:FOODBORNE_DTH
-- b062 (miss): share of farmland that is irrigated in India | want worldbank:WDI:AG.LND.IRIG.AG.ZS | got ilostat:DF_CLD_XCHL_SEX_AGE_RT, ilostat:DF_CLD_XCHL_SEX_AGE_STU_RT, ilostat:DF_CLD_XGPB_SEX_AGE_RT, ilostat:DF_CLD_XCHL_SEX_AGE_GEO_RT, ilostat:DF_CLD_XGPB_SEX_AGE_GEO_RT
+- b058 (miss): How much cereal does India produce? | want worldbank:WDI:AG.PRD.CREL.MT | got mospi:sppi:banking, mospi:sppi:insurance, mospi:sppi:telecom, mospi:sppi:railway, mospi:sppi:securities
+- b062 (miss): share of farmland that is irrigated in India | want worldbank:WDI:AG.LND.IRIG.AG.ZS | got mospi:hces:mpce_share, mospi:hces:mpce_category, mospi:hces:mpce, mospi:hces:gini, mospi:asuse_quarterly:pct_hired_worker_establishments
 - b078 (miss): What share of Brazilians live in extreme poverty? | want unsdg:DF_SDG_GLH:SI_POV_DAY1 | got ilostat:DF_CLD_XCHL_SEX_AGE_RT, ilostat:DF_CLD_XCHL_SEX_AGE_STU_RT, ilostat:DF_CLD_XGPB_SEX_AGE_RT, ilostat:DF_CLD_XCHL_SEX_AGE_GEO_RT, ilostat:DF_CLD_XGPB_SEX_AGE_GEO_RT
 - b081 (miss): How many people in Nigeria live below the poverty line? | want unsdg:DF_SDG_GLH:SI_POV_DAY1 | got who_gho:gho:FINPROTECTION_IMP_NP190_POP, who_gho:gho:FINPROTECTION_IMP_NP_190_LEVEL_SH, who_gho:gho:FINPROTECTION_IMP_NP_190_LEVEL_MILLION, who_gho:gho:FINPROTECTION_IMP_NP_310_LEVEL_MILLION, who_gho:gho:FINPROTECTION_IMP_NP_215_LEVEL_SH
 - b090 (miss): How much private debt do companies and households owe in the United States? | want bis:WS_TC:P | got worldbank:WDI:DT.NFL.DPNG.CD, worldbank:WDI:DT.DOD.DPNG.CD, ilostat:DF_CCF_XPPP_CUR_RT, bis:WS_DSR, who_gho:gho:FINPROTECTION_IMP_BNLFHU_FURIMP_HH

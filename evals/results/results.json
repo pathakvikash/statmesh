@@ -1,12 +1,12 @@
 {
- "generated": "2026-11-22",
+ "generated": "2026-12-05",
  "catalog": "fixture catalog",
  "metrics": {
   "n": 200,
-  "recall_at_5": 0.895,
-  "answerable": 0.895,
-  "cited": 0.895,
-  "answer_rate": 0.895
+  "recall_at_5": 0.89,
+  "answerable": 0.89,
+  "cited": 0.89,
+  "answer_rate": 0.89
  },
  "by_source": {
   "bea": {
@@ -137,10 +137,10 @@
   },
   "worldbank": {
    "n": 25,
-   "recall_at_5": 0.96,
-   "answerable": 0.96,
-   "cited": 0.96,
-   "answer_rate": 0.96
+   "recall_at_5": 0.92,
+   "answerable": 0.92,
+   "cited": 0.92,
+   "answer_rate": 0.92
   }
  },
  "by_topic": {
@@ -167,10 +167,10 @@
   },
   "Environment": {
    "n": 10,
-   "recall_at_5": 0.9,
-   "answerable": 0.9,
-   "cited": 0.9,
-   "answer_rate": 0.9
+   "recall_at_5": 0.8,
+   "answerable": 0.8,
+   "cited": 0.8,
+   "answer_rate": 0.8
   },
   "Health": {
    "n": 52,
@@ -265,9 +265,9 @@
    "got": [
     "who_gho:gho:AMR_INFECT_MRSA",
     "who_gho:gho:AMR_INFECT_ECOLI",
-    "ilostat:DF_CLD_XCHL_SEX_AGE_RT",
-    "ilostat:DF_CLD_XCHL_SEX_AGE_STU_RT",
-    "ilostat:DF_CLD_XGPB_SEX_AGE_RT"
+    "mospi:hces:mpce_share",
+    "mospi:hces:mpce_category",
+    "mospi:hces:mpce"
    ],
    "error": null,
    "hit": "who_gho:gho:AMR_INFECT_MRSA"
@@ -368,10 +368,10 @@
    "cited": true,
    "got": [
     "who_gho:gho:asfr1",
-    "who_gho:gho:CHILDMORT_MORTALITY_10TO14",
-    "who_gho:gho:CHILDMORT5TO14",
-    "who_gho:gho:CCO_WHS9_85",
-    "who_gho:gho:FULL_EQUAL_ACCESS_SRHC"
+    "dhs:indicators:FE_FRTR_W_A15",
+    "dhs:indicators:FE_FRTT_W_A15",
+    "mospi:gender_stats:ur_15plus",
+    "mospi:gender_stats:lfpr_15plus"
    ],
    "error": null,
    "hit": "who_gho:gho:asfr1"
@@ -413,7 +413,7 @@
     "who_gho:gho:anc15",
     "who_gho:gho:anc45",
     "who_gho:gho:anc4",
-    "who_gho:gho:FULL_EQUAL_ACCESS_SRHC"
+    "dhs:indicators:FE_FRTY_W_PRG"
    ],
    "error": null,
    "hit": "who_gho:gho:ANC_ATLEAST1VISIT_PERCENT"
@@ -497,7 +497,7 @@
     "who_gho:gho:BP_03",
     "who_gho:gho:BP_06",
     "who_gho:gho:BP_04",
-    "who_gho:gho:EQ_OVERWEIGHTADULT"
+    "dhs:indicators:FE_FRTR_W_CBR"
    ],
    "error": null,
    "hit": "who_gho:gho:BP_03"
@@ -614,9 +614,9 @@
    "got": [
     "who_gho:gho:asfr1",
     "who_gho:gho:CHILDMORT10TO19",
-    "who_gho:gho:DEATHADO",
-    "worldbank:WDI:AG.CON.FERT.PT.ZS",
-    "worldbank:WDI:AG.CON.FERT.ZS"
+    "dhs:indicators:FE_FRTR_W_TFR",
+    "dhs:indicators:FE_FRTR_W_TF4",
+    "who_gho:gho:DEATHADO"
    ],
    "error": null,
    "hit": "who_gho:gho:asfr1"
@@ -845,8 +845,8 @@
     "who_gho:gho:FINANCIALHARDSHIP_PROPORTIONOFPOP",
     "who_gho:gho:FINANCIALHARDSHIP_MILLIONOFPOP",
     "who_gho:gho:FINPROTECTION_IMP_BNLFHU_TOT_HH",
-    "ecb:FM:DFR",
-    "ecb:FM:MLFR"
+    "who_gho:gho:FINPROTECTION_IMP_BNLFHU_FURIMP_HH",
+    "who_gho:gho:FINPROTECTION_IMP_BNLFHU_P_HH"
    ],
    "error": null,
    "hit": "who_gho:gho:FINANCIALHARDSHIP_PROPORTIONOFPOP"
@@ -1283,10 +1283,10 @@
    "cited": true,
    "got": [
     "worldbank:WDI:AG.LND.FRST.ZS",
-    "worldbank:WDI:AG.LND.FRST.K2",
-    "worldbank:WDI:AG.LND.EL5M.ZS",
-    "ilostat:DF_CLD_XCHL_SEX_AGE_GEO_RT",
-    "ilostat:DF_CLD_XGPB_SEX_AGE_GEO_RT"
+    "mospi:envstats:forest_cover",
+    "mospi:envstats:forest_area",
+    "mospi:envstats:rainfall",
+    "mospi:envstats:mean_temp"
    ],
    "error": null,
    "hit": "worldbank:WDI:AG.LND.FRST.ZS"
@@ -1383,18 +1383,17 @@
    "expected": [
     "worldbank:WDI:AG.PRD.CREL.MT"
    ],
-   "recall": true,
-   "answerable": true,
-   "cited": true,
+   "recall": false,
+   "answerable": false,
+   "cited": false,
    "got": [
-    "worldbank:WDI:AG.PRD.CREL.MT",
-    "worldbank:WDI:AG.YLD.CREL.KG",
-    "worldbank:WDI:AG.LND.CREL.HA",
-    "worldbank:WDI:BM.GSR.ROYL.CD",
-    "worldbank:WDI:BX.GSR.ROYL.CD"
+    "mospi:sppi:banking",
+    "mospi:sppi:insurance",
+    "mospi:sppi:telecom",
+    "mospi:sppi:railway",
+    "mospi:sppi:securities"
    ],
-   "error": null,
-   "hit": "worldbank:WDI:AG.PRD.CREL.MT"
+   "error": null
   },
   {
    "id": "b059",
@@ -1468,11 +1467,11 @@
    "answerable": false,
    "cited": false,
    "got": [
-    "ilostat:DF_CLD_XCHL_SEX_AGE_RT",
-    "ilostat:DF_CLD_XCHL_SEX_AGE_STU_RT",
-    "ilostat:DF_CLD_XGPB_SEX_AGE_RT",
-    "ilostat:DF_CLD_XCHL_SEX_AGE_GEO_RT",
-    "ilostat:DF_CLD_XGPB_SEX_AGE_GEO_RT"
+    "mospi:hces:mpce_share",
+    "mospi:hces:mpce_category",
+    "mospi:hces:mpce",
+    "mospi:hces:gini",
+    "mospi:asuse_quarterly:pct_hired_worker_establishments"
    ],
    "error": null
   },
@@ -1718,11 +1717,11 @@
    "answerable": true,
    "cited": true,
    "got": [
-    "worldbank:WDI:CM.MKT.LCAP.GD.ZS",
     "worldbank:WDI:CM.MKT.TRAD.GD.ZS",
-    "worldbank:WDI:CM.MKT.TRNR",
-    "worldbank:WDI:CM.MKT.LCAP.CD",
-    "worldbank:WDI:CM.MKT.TRAD.CD"
+    "worldbank:WDI:CM.MKT.LCAP.GD.ZS",
+    "mospi:asuse_annual:gva_per_worker",
+    "mospi:asuse_annual:gva_per_establishment",
+    "worldbank:WDI:CM.MKT.TRNR"
    ],
    "error": null,
    "hit": "worldbank:WDI:CM.MKT.LCAP.GD.ZS"
@@ -1785,7 +1784,7 @@
     "worldbank:WDI:BN.CAB.XOKA.GD.ZS",
     "worldbank:WDI:BN.FIN.TOTL.CD",
     "worldbank:WDI:DT.NFL.BLAT.CD",
-    "worldbank:WDI:BN.KAC.EOMS.CD"
+    "worldbank:WDI:DT.NFL.MLAT.CD"
    ],
    "error": null,
    "hit": "worldbank:WDI:BN.CAB.XOKA.CD"
@@ -2096,8 +2095,8 @@
     "ecb:FM:MLFR",
     "ecb:FM:DFR",
     "who_gho:gho:carep",
-    "who_gho:gho:E14b_movies_anti_tob_ads",
-    "ecb:BLS"
+    "ecb:BLS",
+    "who_gho:gho:E14b_movies_anti_tob_ads"
    ],
    "error": null,
    "hit": "ecb:FM:MLFR"
@@ -2243,7 +2242,7 @@
     "fred:series:CPIAUCSL",
     "who_gho:gho:ebreast5",
     "who_gho:gho:ebreast",
-    "who_gho:gho:BP_05"
+    "dhs:indicators:FE_FRTR_W_CBR"
    ],
    "error": null,
    "hit": "eia:crude_oil_price:RWTC"
@@ -2261,10 +2260,10 @@
    "cited": true,
    "got": [
     "eia:crude_oil_price:RWTC",
+    "dhs:indicators:FE_FRTR_W_CBR",
     "who_gho:gho:BP_05",
     "who_gho:gho:BP_03",
-    "bis:WS_DSR",
-    "worldbank:WDI:DT.DOD.MIDA.CD"
+    "bis:WS_DSR"
    ],
    "error": null,
    "hit": "eia:crude_oil_price:RWTC"
@@ -2664,14 +2663,14 @@
    "answerable": true,
    "cited": true,
    "got": [
+    "datacommons:stat_vars:Count_Person",
     "census:acs5:B01003_001E",
     "census:popest:POP",
-    "datacommons:stat_vars:Count_Person",
     "who_gho:gho:FINPROTECTION_IMP_NP190_POP",
     "who_gho:gho:FINPROTECTION_IMP_NP_190_LEVEL_SH"
    ],
    "error": null,
-   "hit": "census:acs5:B01003_001E"
+   "hit": "datacommons:stat_vars:Count_Person"
   },
   {
    "id": "b120",
@@ -2810,10 +2809,10 @@
    "answerable": true,
    "cited": true,
    "got": [
+    "datacommons:stat_vars:Count_Person",
     "mospi:plfs_monthly:wpr",
     "mospi:plfs_quarterly:wpr",
     "mospi:plfs_annual:wpr",
-    "datacommons:stat_vars:Count_Person",
     "who_gho:gho:FINPROTECTION_IMP_NP190_POP"
    ],
    "error": null,
@@ -2852,9 +2851,9 @@
    "answerable": true,
    "cited": true,
    "got": [
+    "datacommons:stat_vars:Count_Person",
     "census:acs5:B01003_001E",
     "census:popest:POP",
-    "datacommons:stat_vars:Count_Person",
     "who_gho:gho:FINPROTECTION_IMP_NP190_POP",
     "who_gho:gho:FINPROTECTION_IMP_NP_190_LEVEL_SH"
    ],
@@ -2874,10 +2873,10 @@
    "cited": true,
    "got": [
     "datacommons:stat_vars:Median_Age_Person",
-    "who_gho:gho:GBD_DALYRTAGE",
-    "who_gho:gho:FINPROTECTION_IMP_NP_REL_LEVEL_SH",
-    "who_gho:gho:FINPROTECTION_IMP_NPRELPL_POP",
-    "who_gho:gho:FINPROTECTION_IMP_NP_REL_LEVEL_MILLION"
+    "mospi:gender_stats:literacy",
+    "mospi:gender_stats:ur_15plus",
+    "mospi:gender_stats:lfpr_15plus",
+    "who_gho:gho:GBD_DALYRTAGE"
    ],
    "error": null,
    "hit": "datacommons:stat_vars:Median_Age_Person"
@@ -2915,10 +2914,10 @@
    "answerable": true,
    "cited": true,
    "got": [
+    "datacommons:stat_vars:Count_Person",
     "mospi:plfs_monthly:wpr",
     "mospi:plfs_quarterly:wpr",
     "mospi:plfs_annual:wpr",
-    "datacommons:stat_vars:Count_Person",
     "who_gho:gho:FINPROTECTION_IMP_NP190_POP"
    ],
    "error": null,
@@ -3435,11 +3434,11 @@
    "answerable": true,
    "cited": true,
    "got": [
+    "mospi:gender_stats:ur_15plus",
     "mospi:plfs_monthly:ur",
     "mospi:plfs_quarterly:ur",
     "mospi:plfs_annual:ur",
-    "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT",
-    "unsdg:DF_SDG_GLH:SL_TLF_UEM"
+    "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT"
    ],
    "error": null,
    "hit": "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT"
@@ -3494,10 +3493,10 @@
    "cited": true,
    "got": [
     "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT",
+    "mospi:gender_stats:ur_15plus",
     "mospi:plfs_monthly:ur",
     "mospi:plfs_quarterly:ur",
-    "mospi:plfs_annual:ur",
-    "ibge:population:9324"
+    "mospi:plfs_annual:ur"
    ],
    "error": null,
    "hit": "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT"
@@ -3870,9 +3869,9 @@
    "got": [
     "mospi:plfs_monthly:ur",
     "mospi:plfs_monthly:lfpr",
+    "mospi:gender_stats:ur_15plus",
     "mospi:plfs_quarterly:ur",
-    "mospi:plfs_annual:ur",
-    "mospi:plfs_monthly:wpr"
+    "mospi:plfs_annual:ur"
    ],
    "error": null,
    "hit": "mospi:plfs_monthly:ur"
@@ -3893,7 +3892,7 @@
     "who_gho:gho:CHILDVIOL",
     "mospi:plfs_quarterly:ur",
     "mospi:plfs_annual:ur",
-    "ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT"
+    "mospi:gender_stats:ur_15plus"
    ],
    "error": null,
    "hit": "mospi:plfs_monthly:ur"
@@ -3933,8 +3932,8 @@
     "mospi:plfs_quarterly:ur",
     "mospi:plfs_quarterly:lfpr",
     "mospi:plfs_quarterly:wpr",
-    "mospi:plfs_monthly:ur",
-    "mospi:plfs_annual:ur"
+    "mospi:gender_stats:ur_15plus",
+    "mospi:nas_quarterly:gva_current"
    ],
    "error": null,
    "hit": "mospi:plfs_quarterly:ur"
@@ -3973,10 +3972,10 @@
    "cited": true,
    "got": [
     "mospi:cpi:inflation",
-    "mospi:cpi:index",
-    "mospi:wpi:index",
-    "imf:CPI:CPI._T.IX",
-    "imf:CPI:CPI._T.YOY_PCH_PA_PT"
+    "mospi:cpialrl:general_inflation_al",
+    "mospi:cpialrl:general_inflation_rl",
+    "mospi:cpialrl:group_inflation_al",
+    "mospi:cpialrl:group_inflation_rl"
    ],
    "error": null,
    "hit": "mospi:cpi:inflation"
@@ -3994,10 +3993,10 @@
    "cited": true,
    "got": [
     "mospi:wpi:index",
-    "mospi:cpi:index",
-    "mospi:cpi:inflation",
-    "imf:CPI:CPI._T.IX",
-    "ecb:ICP:000000.INX"
+    "mospi:sppi:banking",
+    "mospi:sppi:insurance",
+    "mospi:sppi:telecom",
+    "mospi:sppi:railway"
    ],
    "error": null,
    "hit": "mospi:wpi:index"
@@ -4163,8 +4162,9 @@
    "got": [
     "mospi:iip_annual:growth_rate",
     "mospi:iip_monthly:growth_rate",
-    "mospi:iip_annual:index",
-    "worldbank:WDI:DT.NFL.IMFC.CD"
+    "mospi:isp_annual:growth_rate",
+    "mospi:nas_state_annual:gsdp_growth_current",
+    "mospi:nas_state_annual:gsdp_growth_constant"
    ],
    "error": null,
    "hit": "mospi:iip_annual:growth_rate"
@@ -4185,7 +4185,7 @@
     "mospi:iip_annual:index",
     "mospi:iip_monthly:growth_rate",
     "mospi:iip_annual:growth_rate",
-    "mospi:wpi:index"
+    "mospi:isp_monthly:index"
    ],
    "error": null,
    "hit": "mospi:iip_annual:index"
@@ -4203,10 +4203,10 @@
    "cited": true,
    "got": [
     "mospi:iip_monthly:growth_rate",
+    "mospi:isp_monthly:growth_rate",
+    "mospi:asi:total_output",
     "mospi:iip_annual:growth_rate",
-    "mospi:iip_monthly:index",
-    "mospi:plfs_monthly:ur",
-    "mospi:plfs_monthly:wpr"
+    "mospi:isp_annual:growth_rate"
    ],
    "error": null,
    "hit": "mospi:iip_monthly:growth_rate"
@@ -4248,7 +4248,7 @@
     "ilostat:DF_CCF_XOXR_CUR_RT",
     "dbnomics:BIS_WS_XRU",
     "mospi:rbi_trade_inr:value",
-    "imf:ER_2026_JAN_VINTAGE"
+    "mospi:hces:mpce"
    ],
    "error": null,
    "hit": "mospi:rbi_fx_annual:value"
@@ -4267,9 +4267,9 @@
    "got": [
     "mospi:rbi_fx_annual:value",
     "mospi:rbi_trade_inr:value",
-    "worldbank:WDI:AG.LND.PRCP.MM",
-    "imf:CPI:CPI._T.YOY_PCH_PA_PT",
-    "dbnomics:BIS_WS_XRU"
+    "mospi:hces:mpce",
+    "mospi:nss72t_tourism:expenditure_per_trip",
+    "worldbank:WDI:AG.LND.PRCP.MM"
    ],
    "error": null,
    "hit": "mospi:rbi_fx_annual:value"

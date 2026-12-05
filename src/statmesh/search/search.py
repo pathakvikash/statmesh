@@ -187,6 +187,7 @@ def _rerank(
     def key(r: dict):
         t = _plain(_LEADING_TOTAL.sub("", _TRAILING_QUAL.sub("", r["title"].lower())))
         score, lead = -float(r.get("series_key") in partial), False
+        exact = t == " ".join(_plain(c[0]) for c in concepts)
         for c in concepts:
             lit = _plain(c[0])
             if lit and lit in t:
@@ -196,6 +197,7 @@ def _rerank(
                 score += 0.5
         return (
             -score,
+            not exact,
             -int(_covers(r, period)),
             -int(r["source_id"] in home),
             not lead,
