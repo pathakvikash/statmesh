@@ -21,6 +21,7 @@ Start with the project [README](../README.md). AI agents: read
 - [self-hosting.md](self-hosting.md): docker compose, the worker, the web UI, backups.
 - [ai-apps.md](ai-apps.md): set up Claude Desktop, Claude Code and ChatGPT.
 - [sandbox.md](sandbox.md): the opt-in Python sandbox and its risks.
+- [self-hosting.md](self-hosting.md#add-your-own-data-the-add-data-page): add your own CSV or Excel file on the "Add data" page.
 - [sharing.md](sharing.md): shareable answer links.
 - [llms.txt](llms.txt): the agent guide the API serves at `/llms.txt`.
 - [benchmark.md](benchmark.md): the 200-question benchmark, hold-out sets, scoring rules.

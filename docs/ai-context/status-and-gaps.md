@@ -57,6 +57,13 @@ and energy, OECD Health (each needs a verified URL and licence first); NASA GIST
 (robots.txt forbids the files); UK company accounts, a running hosted instance, embeddings, S3
 storage, a Postgres catalog. Out of scope: market prices, survey microdata, real-time data.
 
+## Hosted uploads (2026-12-05)
+
+Implemented behind `STATMESH_HOSTED_UPLOADS` (off). Not run live: needs an R2 bucket and the Render and
+Vercel vars ([runbook](runbook.md) "Enable hosted uploads"). Gaps: rate limits are in memory (one Render
+instance); 4 MB file cap until presigned PUT; first signed-in request after a cold start re-ingests that
+user's files; raw files may hold personal data (private bucket, deleted with the upload).
+
 ## Needs the owner (an agent cannot do these)
 
 1. **Host the API.** Pick a VM, run `deploy/hosted/`, point a DNS name at it, terminate TLS. Then set

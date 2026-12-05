@@ -66,6 +66,14 @@ ingests a given dataset at a time; if the worker and a CLI `ingest` collide, the
 A failed job retries after 1, 5 and 30 minutes, then the dataset is marked stale with the error
 (`GET /sources` shows `stale_datasets`) and waits for its next cron slot. Old data stays served.
 
+## Add your own data (the "Add data" page)
+
+Self-hosted, open `/add` in the web UI (or use the upload routes of the API): drop a CSV or Excel
+file, check the preview and column mapping, then ingest. The file becomes a source (`up_...`) in your
+data directory and is searchable and queryable like any other. Nothing leaves your machine. On the
+public hosted site this page is off unless the operator sets `STATMESH_HOSTED_UPLOADS=1`; there each
+upload is private to the signed-in owner and never mirrored (see [vercel.md](vercel.md)).
+
 ## Keys and sources
 
 Put keys in `.env`; see [configuration.md](configuration.md) for every variable. A source that needs

@@ -61,7 +61,7 @@ More commands, bench, release and troubleshooting: [runbook.md](runbook.md).
 6. **Hosted mode is read-only and conservative.** In `STATMESH_MODE=hosted`: only `yes` data, on-demand
    fetch off, `/python` and `run_python` not registered, `file://` refused, web `/api/ondemand`
    and `/sql/ask` off, the server's own LLM key not used unless `STATMESH_ALLOW_SERVER_KEY=1`, and
-   private-network LLM base URLs refused. Never weaken one of these to make a demo work.
+   private-network LLM base URLs refused. Never weaken one of these to make a demo work. Hosted uploads: off unless `STATMESH_HOSTED_UPLOADS=1`; private to the signed-in owner, never mirrored.
 7. **Every number needs a citation, and nothing comes from memory.** Surfaces return `citations[]`
    (source, licence, URL, retrieved_at). The MCP instructions and `docs/llms.txt` tell models to say
    what they searched and show the closest series when data is missing. Do not break that.

@@ -131,6 +131,27 @@ Hosted mirror: `deploy/hosted/` and [../hosted-runbook.md](../hosted-runbook.md)
    owner's call.
 5. Hosted: rebuild images, redeploy `deploy/hosted/`, run `statmesh mirror`, check `/healthz`.
 
+## Enable hosted uploads
+
+Off by default. Per user: private, owner-only, never mirrored, 4 MB per file.
+
+1. Cloudflare R2: create a private bucket (no public access, no custom domain). Create an API token
+   scoped to Object Read and Write on that bucket only. Note the S3 endpoint
+   (`https://<account>.r2.cloudflarestorage.com`), key id and secret.
+2. `openssl rand -hex 32` -> `STATMESH_USER_TOKEN_SECRET` (32+ chars; the same value on both sides).
+3. Render: set `STATMESH_USER_TOKEN_SECRET`, `STATMESH_S3_ENDPOINT`, `STATMESH_S3_BUCKET`,
+   `STATMESH_S3_REGION=auto`, `STATMESH_S3_ACCESS_KEY_ID`, `STATMESH_S3_SECRET_ACCESS_KEY` (see the
+   commented block in `render.yaml`). Optional: `STATMESH_UPLOAD_MAX_MB`, `_QUOTA_MB`, `_MAX_SOURCES`,
+   `_RATE_PER_MIN`, `STATMESH_VIEWER_DUCKDB_MEMORY`.
+4. Vercel: `STATMESH_USER_TOKEN_SECRET` (same), optional `STATMESH_UPLOAD_ALLOWED_SUBS`; Google sign-in
+   must already work (`AUTH_*`, `STATMESH_SITE_URL`).
+5. Turn the flag on in both: `STATMESH_HOSTED_UPLOADS=1` on Render, then Vercel; redeploy both. The API
+   refuses to start with the flag on and a missing secret or `STATMESH_S3_*` var.
+6. Verify: `GET <web>/api/uploads` with no cookie -> 401; anonymous `GET <api>/uploads` -> 401 or 404;
+   signed in, upload a small CSV on `/add`, see it on `/search`; open the site in a private window
+   and confirm it is absent.
+7. Off again: unset the flag on both; uploads in the bucket stay until deleted there.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

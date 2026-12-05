@@ -34,3 +34,31 @@ services:
         sync: false # optional: https://<service>.onrender.com
       # - key: STATMESH_MCP_PUBLIC
       #   value: "1" # optional: public /mcp access when ORRERY_APP_SECRET is unset
+      # ---- Hosted uploads (off unless STATMESH_HOSTED_UPLOADS=1; see docs/ai-context/runbook.md "Enable hosted uploads").
+      # Uncomment the whole block, then fill the sync:false values in the Render dashboard. Uploads are private to the
+      # signed-in owner, stored in a private S3-compatible bucket (Cloudflare R2), never mirrored.
+      # - key: STATMESH_HOSTED_UPLOADS
+      #   value: "1"
+      # - key: STATMESH_USER_TOKEN_SECRET
+      #   sync: false # >= 32 chars, same value as on Vercel (openssl rand -hex 32)
+      # - key: STATMESH_S3_ENDPOINT
+      #   sync: false # https://<account>.r2.cloudflarestorage.com
+      # - key: STATMESH_S3_BUCKET
+      #   sync: false
+      # - key: STATMESH_S3_REGION
+      #   value: auto # R2
+      # - key: STATMESH_S3_ACCESS_KEY_ID
+      #   sync: false
+      # - key: STATMESH_S3_SECRET_ACCESS_KEY
+      #   sync: false
+      # Optional limits (defaults shown):
+      # - key: STATMESH_UPLOAD_MAX_MB
+      #   value: "4" # Vercel's 4.5 MB request cap
+      # - key: STATMESH_UPLOAD_QUOTA_MB
+      #   value: "25" # per user
+      # - key: STATMESH_UPLOAD_MAX_SOURCES
+      #   value: "10" # per user
+      # - key: STATMESH_UPLOAD_RATE_PER_MIN
+      #   value: "20"
+      # - key: STATMESH_VIEWER_DUCKDB_MEMORY
+      #   value: 64MB

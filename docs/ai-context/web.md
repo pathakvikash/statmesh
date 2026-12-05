@@ -121,10 +121,15 @@ unset). When hosted:
 - The Python API must run `STATMESH_MODE=hosted` too; the web setting only controls the web's own
   features.
 
+- Hosted uploads: `/add` and `/api/uploads/*` are 404 unless `STATMESH_HOSTED_UPLOADS=1`. With it on,
+  the proxy requires a signed-in user (401 otherwise), optionally checks `STATMESH_UPLOAD_ALLOWED_SUBS`
+  (403), strips any client `x-statmesh-user` and sets its own signed token. Owner reads
+  (`up_` series, search) send the token and bypass the shared cache. Cap: 4 MB per file.
+
 ## Env vars (web)
 
 `STATMESH_API_URL`, `STATMESH_SITE_URL`, `STATMESH_MODE`, `STATMESH_ALLOW_SERVER_KEY`,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `STATMESH_CLAUDE_BIN` (local only: path to the `claude` CLI when
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `STATMESH_HOSTED_UPLOADS`, `STATMESH_USER_TOKEN_SECRET`, `STATMESH_UPLOAD_ALLOWED_SUBS`, `STATMESH_CLAUDE_BIN` (local only: path to the `claude` CLI when
 it is not on PATH) (names and placeholders in `web/.env.example`; details in
 [../vercel.md](../vercel.md)). `VERCEL` and `NODE_ENV` are read from the platform.
 

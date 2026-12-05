@@ -201,6 +201,17 @@ default, `compact` arrays; REST and the service return the full shape); the serv
 | Deploy kit | `docker-compose.yml` | `deploy/hosted/` (nginx limits, read-only containers, split env files) |
 | API prefix | none | nginx also serves the API under `/v1/` |
 
+## Hosted uploads (flag `STATMESH_HOSTED_UPLOADS=1`, off by default)
+
+Only in hosted mode. The web proxy mints a 60 s HS256 user token (`x-statmesh-user`); the API verifies
+it (`userauth.py`) and derives the owner id `sha256("google:"+sub)[:32]`. Uploaded sources are
+`redistribute: no` with `options.owner`; `can_serve(..., owner, viewer)` shows them only to that owner.
+The public engine drops every owned source; a signed-in owner reads through a per-owner `QueryEngine`
+(only that owner's sources, small DuckDB memory, LRU of 4). The bucket (`u/<owner>/<upload_id>/raw.<ext>`
++ `meta.json`) is the source of truth: after a cold start the owner's uploads are re-ingested lazily on
+their first signed-in request (`ingest/blobstore.py`, a stdlib-style SigV4 client over httpx). The mirror
+skips owned sources. Per-user quota, source count and rate limit; file cap 4 MB.
+
 ## Processes
 
 `statmesh serve` (uvicorn: REST + MCP), `statmesh worker` (in-process scheduler, cron in UTC; failure

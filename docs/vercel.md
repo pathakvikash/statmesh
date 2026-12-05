@@ -26,6 +26,11 @@ Names and placeholders are in `web/.env.example`. Set them under Project Setting
 | `STATMESH_SITE_URL` | yes | Public origin of the web app (sitemap, robots, share links). Default `http://localhost:3000`. |
 | `STATMESH_ALLOW_SERVER_KEY` | no | `1` lets `/chat` use the server's `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` even in hosted mode. Leave unset on a public site: anyone could spend your key. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | no | Server-side provider keys for `/chat`. Used only when not hosted, or hosted with `STATMESH_ALLOW_SERVER_KEY=1`, and only for the provider's own default URL. Never sent to the browser. |
+| `STATMESH_HOSTED_UPLOADS` | no | `1` enables the hosted "Add data" page and `/api/uploads` (needs Google sign-in and the same flag on the API). Unset = off, `/add` is 404. Uploads are private to the signed-in owner; 4 MB per file (Vercel's 4.5 MB body cap). |
+| `STATMESH_USER_TOKEN_SECRET` | with uploads | 32+ chars, identical on the API. Signs the 60 s token that tells the API who the user is. |
+| `STATMESH_UPLOAD_ALLOWED_SUBS` | no | Comma list of Google subs allowed to upload; unset = any signed-in user. |
+
+Setup of the bucket and API side: [runbook "Enable hosted uploads"](ai-context/runbook.md).
 
 The Python API must also allow the web app: its `STATMESH_ALLOWED_HOSTS` must include the API's public hostname (applies to REST and MCP). The browser never calls the API directly, so CORS is not needed.
 

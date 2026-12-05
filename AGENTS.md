@@ -15,7 +15,7 @@ file you need: [architecture](docs/ai-context/architecture.md), [web](docs/ai-co
 3. Connectors use `HttpClient` only; honour robots.txt for file downloads.
 4. SQL goes through `query/sqlsafe.py` (AST allowlist) and the DuckDB lock-down in `query/engine.py`.
 5. Licence default is `redistribute: review`; hosted mode serves only `yes`. Never loosen it to pass a test.
-6. Hosted mode: on-demand fetch off, no sandbox, no server LLM key unless `STATMESH_ALLOW_SERVER_KEY=1`.
+6. Hosted mode: on-demand fetch off, no sandbox, no server LLM key unless `STATMESH_ALLOW_SERVER_KEY=1`. Hosted uploads: off unless `STATMESH_HOSTED_UPLOADS=1`; private to the signed-in owner, never mirrored.
 7. Every number carries a citation; nothing from memory.
 8. REST, MCP, SDK, CLI and web all go through `src/statmesh/service.py`.
 9. Tests are offline; say whether fixtures are recorded or synthetic.

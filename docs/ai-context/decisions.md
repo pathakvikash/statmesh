@@ -6,6 +6,26 @@ numbered decisions that override `docs/PLAN.md` are in [../DECISIONS.md](../DECI
 change where one exists. A "why" marked (inferred) was worked out from commits and code, not
 stated by the owner; confirm before relying on it.
 
+## 2026-12-05
+
+- **Hosted multi-user uploads, behind `STATMESH_HOSTED_UPLOADS` (default off).** Why each piece:
+  - **HS256 user token from the web proxy.** The web already has the verified Google session; the API
+    has no sign-in. A short-lived (60 s) shared-secret JWT reuses the stdlib HS256 verifier from
+    `orrery.py`, adds no dependency and needs no second login. The owner id is a hash of the Google
+    `sub`; client-supplied ids are never trusted. Orrery tokens are a different `iss`/`aud`/`typ`.
+  - **Owner engines.** The hosted engine's rule is "serve only `yes`". Uploads are `no`, so a
+    per-owner `QueryEngine` (that owner's sources only, exact `allowed_paths`, 64MB DuckDB memory)
+    keeps rule 4's lock-down intact instead of loosening the public engine or SQL allowlist.
+  - **Bucket as source of truth, no Turso/Postgres.** Render's disk is ephemeral; an S3-compatible
+    bucket (R2) already holds the raw file, and `meta.json` next to it carries the mapping, so the
+    catalog can be rebuilt per user by the existing ingest. One less service to run and pay for.
+    Turso/libSQL over httpx is the later option if listing gets slow.
+  - **Own uploads are not on MCP, chat or shares.** MCP and the shared chat are anonymous and public;
+    an upload visible there would be visible to everyone. Owner reads go through REST and the web only.
+  - **4 MB hosted file cap.** Vercel rejects request bodies over 4.5 MB, and uploads pass through the
+    web proxy. A presigned PUT straight to the bucket would lift it later.
+  - Uploads are never mirrored and never reach `redistribute: yes`.
+
 ## 2026-11-24
 
 - **Share links store ids and params, never values.** A shared page re-reads the numbers from the API,
