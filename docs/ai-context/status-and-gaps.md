@@ -21,7 +21,6 @@ sidebar, per-series `partial`, search changes) is in the tree and is listed unde
 
 ## Free-stack and deployment gaps (2026-11-24)
 
-- OpenAPI `servers` is `/v1`-suffixed in hosted mode, which is wrong on Render (no `/v1` prefix there).
 - Render free cold start: the first request after idle is slow; the home page can time out.
 - Share links are stored in a local SQLite file that may not persist on Render free (unverified).
 - The nightly smoke workflow is failing.

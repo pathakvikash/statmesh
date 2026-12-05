@@ -167,13 +167,13 @@ OPERATIONS = {
 
 
 def hosted_api_base(s: Settings) -> str | None:
-    """Where the hosted mirror serves the API (nginx strips /v1): `<origin>/v1`. None when self-hosted."""
+    """Where the hosted mirror serves the API (nginx strips /v1): `<origin><api_prefix>`. None when self-hosted."""
     if s.mode != "hosted":
         return None
     if s.public_url:
-        return s.public_url.rstrip("/") + "/v1"
+        return s.public_url.rstrip("/") + s.api_prefix
     host = next((h for h in s.allowed_hosts if "*" not in h), None)  # e.g. stats.example.org
-    return f"https://{host}/v1" if host else None
+    return f"https://{host}{s.api_prefix}" if host else None
 
 
 def create_app() -> FastAPI:

@@ -28,6 +28,8 @@ services:
         value: "100000"
       - key: STATMESH_ALLOWED_HOSTS
         sync: false # prompted on first apply: <service>.onrender.com (and your custom domain, comma list)
+      - key: STATMESH_API_PREFIX
+        value: "/" # Render serves the API at /, not /v1
       - key: STATMESH_PUBLIC_URL
         sync: false # optional: https://<service>.onrender.com
       # - key: STATMESH_MCP_PUBLIC

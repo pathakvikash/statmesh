@@ -87,6 +87,16 @@ def test_public_url_must_be_an_origin(bad):
         Settings(public_url=bad).validate()
 
 
+@pytest.mark.parametrize("bad", ["v1", "/v1?x", "/v1#x", "/"])
+def test_api_prefix_must_be_empty_or_rooted(bad):
+    with pytest.raises(ValueError, match="STATMESH_API_PREFIX"):
+        Settings(api_prefix=bad).validate()
+
+
+def test_api_prefix_env_slash_means_root():
+    assert Settings.from_env({"STATMESH_API_PREFIX": "/"}).api_prefix == ""
+
+
 @pytest.mark.parametrize(
     ("kw", "servers"),
     [
@@ -94,6 +104,8 @@ def test_public_url_must_be_an_origin(bad):
         ({"mode": "hosted", "allowed_hosts": ("api:*", "*.internal")}, None),
         ({"mode": "hosted", "allowed_hosts": ("api:*",), "public_url": "https://pub.example.org:8443"},
          "https://pub.example.org:8443/v1"),
+        ({"mode": "hosted", "allowed_hosts": ("api:*",), "public_url": "https://pub.example.org", "api_prefix": ""},
+         "https://pub.example.org"),
         ({"allowed_hosts": ("stats.example.org",)}, None),  # self-host: no servers entry
     ],
 )  # fmt: skip

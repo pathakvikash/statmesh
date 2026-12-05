@@ -22,7 +22,7 @@ Vercel (Production, plus Preview if wanted):
 
 Leave `STATMESH_ALLOW_SERVER_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` unset: visitors bring their own key to `/chat`.
 
-Render: all set by `render.yaml` or the image (`STATMESH_MODE=hosted`, `STATMESH_DATA_DIR=/srv/data`, `STATMESH_DUCKDB_MEMORY=256MB`, `STATMESH_SHARES=0`, `STATMESH_DISABLE=sec_edgar`, `STATMESH_SQL_MAX_BYTES=10000000`, `STATMESH_EXPORT_MAX_ROWS=100000`). You supply `STATMESH_ALLOWED_HOSTS=<svc>.onrender.com` (the API answers 421 to any other Host; add a custom domain here too). Optional: `STATMESH_PUBLIC_URL`.
+Render: all set by `render.yaml` or the image (`STATMESH_MODE=hosted`, `STATMESH_API_PREFIX=/`, `STATMESH_DATA_DIR=/srv/data`, `STATMESH_DUCKDB_MEMORY=256MB`, `STATMESH_SHARES=0`, `STATMESH_DISABLE=sec_edgar`, `STATMESH_SQL_MAX_BYTES=10000000`, `STATMESH_EXPORT_MAX_ROWS=100000`). You supply `STATMESH_ALLOWED_HOSTS=<svc>.onrender.com` (the API answers 421 to any other Host; add a custom domain here too). Optional: `STATMESH_PUBLIC_URL`.
 
 GitHub repo secret: `RENDER_DEPLOY_HOOK_URL` (without it the workflow pushes the image and skips Render).
 
@@ -49,10 +49,6 @@ Render's free service sleeps after 15 idle minutes (unverified, check at sign-up
 - Share links are off (`STATMESH_SHARES=0`), on-demand fetch and the Python sandbox are off in hosted mode, `sec_edgar` is disabled.
 - The 256 MB DuckDB limit makes very large SQL queries fail with an error, not take the service down. Spill-to-disk temp files go under the working directory `/srv/data`, which the non-root user owns; the free tier's disk is ephemeral and small, so a very large spill can still fail the query.
 - Render free has no per-IP rate limiting: add Vercel Firewall limits on the web routes (see `docs/vercel.md`).
-
-## Known gap: OpenAPI `servers`
-
-`hosted_api_base()` in `src/statmesh/api/app.py` returns `<origin>/v1`, which is right only behind the nginx kit. On Render the API serves at `/`, so `servers[0].url` (and the ChatGPT Action URL) is wrong by `/v1`. Fix needs a settings-driven change in `src/`: not done here.
 
 ## Licence checklist (a person confirms, before launch)
 

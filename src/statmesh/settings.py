@@ -60,6 +60,7 @@ class Settings:
         "api:*",
     )  # MCP Host check; ("*",) disables
     public_url: str | None = None  # hosted: public origin, http(s)://host[:port]; no path
+    api_prefix: str = "/v1"  # path the API is served under ("" when at /); nginx kit: /v1
 
     def validate(self) -> None:
         """Startup check for serve / worker / mcp."""
@@ -88,6 +89,14 @@ class Settings:
         if self.public_url and not _ORIGIN.fullmatch(self.public_url):
             raise ValueError(
                 f"STATMESH_PUBLIC_URL must be http(s)://host[:port] with no path, got {self.public_url!r}"
+            )
+        if self.api_prefix and not (
+            self.api_prefix.startswith("/")
+            and not self.api_prefix.endswith("/")
+            and not set("?#") & set(self.api_prefix)
+        ):
+            raise ValueError(
+                f"STATMESH_API_PREFIX must be empty or start with / (no trailing /, ? or #), got {self.api_prefix!r}"
             )
         for o in self.cors_origins:
             if o != "*" and not (
@@ -136,6 +145,7 @@ class Settings:
                 o.strip() for o in env.get("STATMESH_CORS_ORIGINS", "").split(",") if o.strip()
             ),
             public_url=env.get("STATMESH_PUBLIC_URL", "").strip() or None,
+            api_prefix=env.get("STATMESH_API_PREFIX", d.api_prefix).strip().rstrip("/"),
             cache_max_age_s=int(_get(env, "STATMESH_CACHE_MAX_AGE", 300 if hosted else 0)),
             shares_enabled=_flag(env, "STATMESH_SHARES", d.shares_enabled),
             # hosted: off unless set (ephemeral disk, no shell: `statmesh gaps` cannot read it; no durable store yet)

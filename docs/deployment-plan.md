@@ -185,7 +185,7 @@ upgrade and update this table with the date checked.
 | GitHub Actions minutes | **Every green `ci` on `main` triggers the full mirror (up to 120 min), not just the weekly cron.** To limit this, switch `deploy-api` to schedule and manual only by removing its `workflow_run` trigger (see the commented note in the workflow). Private repo on the Free plan has a monthly allowance (docs say about 2000 min; check current terms). A full mirror plus two docker builds can be a large share; weekly cron is chosen for this. Public repos have free standard-runner minutes | Allowance **unverified**; real per-run minutes **not yet measured** |
 | ghcr storage | Old images pile up under every deploy | Quota **unverified**; prune old tags on a schedule (section 8) |
 | Data size | The mirror is baked into every image and must fit the image, the Render pull and `data-latest` asset limits | Limits **unverified**; record the tarball size after each run |
-| Known bug: OpenAPI `servers` | On Render the API serves at `/` but `hosted_api_base()` returns `<origin>/v1`, so the advertised server URL is wrong by `/v1` (affects the ChatGPT Action URL) | Verified in `hosted-free.md`; needs a `src/` change |
+| Known bug: OpenAPI `servers` (fixed) | On Render the API serves at `/` but `hosted_api_base()` returned `<origin>/v1`, so the advertised server URL was wrong by `/v1`. Fixed by `STATMESH_API_PREFIX` (`render.yaml` sets `/`) | Fixed; verify the live `servers` URL after the next deploy |
 
 Rule: measure before believing a vendor number. After the first month, replace each **unverified**
 above with what you observed.
