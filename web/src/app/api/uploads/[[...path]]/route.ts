@@ -1,8 +1,11 @@
 import { apiFetch } from "@/lib/client";
-import { isHosted } from "@/lib/mode";
+import { sessionUserId } from "@/lib/auth";
+import { isHosted, uploadsEnabled } from "@/lib/mode";
+import { signUserToken } from "@/lib/user-token";
 
-// Same-origin proxy for the Add data flow (self-host only): /api/uploads/<path> -> API /uploads/<path>.
+// Same-origin proxy for the Add data flow (self-host, or hosted with STATMESH_HOSTED_UPLOADS=1 and a signed-in user): /api/uploads/<path> -> API /uploads/<path>.
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const SEGMENT = /^[A-Za-z0-9_.-]+$/;
 type Ctx = { params: Promise<{ path?: string[] }> }; // optional catch-all: POST /uploads has no path
@@ -20,13 +23,22 @@ function sameOrigin(req: Request): boolean {
 }
 
 async function proxy(req: Request, ctx: Ctx) {
-  if (isHosted()) return Response.json({ detail: "Not found" }, { status: 404 });
+  if (!uploadsEnabled()) return Response.json({ detail: "Not found" }, { status: 404 });
   const { path = [] } = await ctx.params;
   if (!path.every((s) => SEGMENT.test(s) && s !== "." && s !== "..")) return Response.json({ detail: "Bad path" }, { status: 400 });
   const write = req.method !== "GET";
   // The proxy adds the API's CSRF header itself, so it must refuse cross-site writes on its own.
   if (write && !sameOrigin(req)) return Response.json({ detail: "Cross-site request refused" }, { status: 403 });
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {}; // built fresh: a client-sent x-statmesh-user is never forwarded
+  if (isHosted()) {
+    const sub = await sessionUserId(req);
+    if (!sub) return Response.json({ detail: "Sign in to add data" }, { status: 401 });
+    const allowed = process.env.STATMESH_UPLOAD_ALLOWED_SUBS?.split(",").map((x) => x.trim()).filter(Boolean);
+    if (allowed?.length && !allowed.includes(sub)) return Response.json({ detail: "Uploads are not enabled for this account" }, { status: 403 });
+    const token = await signUserToken(sub);
+    if (!token) return Response.json({ detail: "Uploads are not configured" }, { status: 503 });
+    headers["x-statmesh-user"] = token;
+  }
   const type = req.headers.get("content-type");
   const len = req.headers.get("content-length");
   if (write) headers["x-statmesh-upload"] = "1";

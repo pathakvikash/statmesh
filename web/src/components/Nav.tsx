@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { AuthControl } from "./AuthControl";
+import { AuthControl, useSession } from "./AuthControl";
 import { useAssistant } from "./ai/AssistantProvider";
 import { CommandPalette } from "./CommandPalette";
 import { Logo } from "./Logo";
@@ -29,7 +29,8 @@ export function Nav({ hosted = false }: { hosted?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const links = hosted ? LINKS : [...LINKS, { href: "/add", label: "Add data" }];
+  const session = useSession();
+  const links = !hosted || (session?.uploads && session.user) ? [...LINKS, { href: "/add", label: "Add data" }] : LINKS;
   const active = (href: string) => (href === "/search" ? path.startsWith("/search") || path.startsWith("/series") : path.startsWith(href));
 
   return (

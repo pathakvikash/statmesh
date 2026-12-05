@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { isHosted } from "./mode";
+import { isHosted, uploadsEnabled } from "./mode";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -17,4 +17,14 @@ it("is not hosted off Vercel unless STATMESH_MODE=hosted", () => {
   vi.stubEnv("VERCEL", "");
   vi.stubEnv("STATMESH_MODE", "");
   expect(isHosted()).toBe(false);
+});
+
+it("uploadsEnabled: self-host always; hosted only with STATMESH_HOSTED_UPLOADS=1", () => {
+  const cases: [string, string, boolean][] = [["", "", true], ["hosted", "", false], ["hosted", "0", false], ["hosted", "1", true]];
+  for (const [mode, flag, want] of cases) {
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("STATMESH_MODE", mode);
+    vi.stubEnv("STATMESH_HOSTED_UPLOADS", flag);
+    expect(uploadsEnabled()).toBe(want);
+  }
 });

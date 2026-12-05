@@ -3,13 +3,24 @@ import { useEffect, useState } from "react";
 
 type U = { name: string | null; email: string | null; image: string | null };
 
+export type Session = { configured: boolean; uploads: boolean; user: U | null };
+let pending: Promise<Session> | null = null;
+
+/** One shared /api/auth/session fetch per page load; undefined while loading or on error. */
+export function useSession(): Session | undefined {
+  const [s, setS] = useState<Session | undefined>(undefined);
+  useEffect(() => {
+    pending ??= fetch("/api/auth/session", { cache: "no-store" }).then((r) => r.json()).catch(() => { pending = null; return { configured: false, uploads: false, user: null }; });
+    pending.then((d) => setS({ configured: !!d.configured, uploads: !!d.uploads, user: d.user ?? null }));
+  }, []);
+  return s;
+}
+
 /** Asks /api/auth/session at runtime whether sign-in is configured (so pages stay static and runtime-only env works); renders nothing if not. */
 export function AuthControl() {
-  const [user, setUser] = useState<U | null | undefined>(undefined);
-  useEffect(() => {
-    fetch("/api/auth/session", { cache: "no-store" }).then((r) => r.json()).then((d) => setUser(d.configured ? (d.user ?? null) : undefined)).catch(() => setUser(undefined));
-  }, []);
-  if (user === undefined) return null; // loading, or sign-in not configured
+  const session = useSession();
+  if (!session?.configured) return null; // loading, or sign-in not configured
+  const user = session.user;
   if (!user) {
     const cb = typeof location === "undefined" ? "/" : location.pathname + location.search;
     return (
