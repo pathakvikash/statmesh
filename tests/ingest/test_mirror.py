@@ -113,3 +113,22 @@ def test_prune_catalog_licence_no_and_other_dataset_kept(env, monkeypatch):
         cx.execute("UPDATE sources SET redistribute='no'")
     assert prune(env.settings, c, {}, dry_run=False) == ["fake/D"]
     assert not (env.settings.data_dir / "obs/fake/D").exists() and outside.exists()
+
+
+def test_mirror_guard_skips_and_prunes_uploads(env, monkeypatch, capsys):
+    """An upload source (options.upload or up_ id) never reaches ingest, even with licence yes."""
+    for sid, opts in (("up_mine_ab12", {}), ("fake", {"upload": True})):
+        env.build(id=sid, options=opts)
+        wire(env, monkeypatch)
+        assert mirror_cmd(SimpleNamespace(dry_run=False)) == 0
+        assert "fake: skip (user upload)" in capsys.readouterr().out
+        assert env.calls == 0 and env.catalog.get_dataset("fake", "D") is None
+
+    # prune removes already-present upload data though its licence says yes
+    env.build()
+    wire(env, monkeypatch)
+    assert _mirror() == 0 and _on_disk(env)
+    env.build(options={"upload": True})
+    m = env.conn.manifest
+    assert prune(env.settings, env.catalog, {"fake": m}, dry_run=False) == ["fake/D"]
+    assert _on_disk(env) == []

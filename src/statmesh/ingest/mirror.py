@@ -25,6 +25,13 @@ def effective_redistribute(m: Manifest, dataset_id: str) -> str:
     return (o.get("redistribute") if isinstance(o, dict) else None) or m.licence.redistribute
 
 
+def is_upload(source_id: str, m: Manifest | None = None) -> bool:
+    """User uploads never reach the mirror, whatever their licence says."""
+    return source_id.startswith("up_") or bool(
+        m and (m.id.startswith("up_") or m.options.get("upload"))
+    )
+
+
 def key_missing(m: Manifest) -> bool:
     """True when the source needs a key (as HttpClient demands) and its env var is unset."""
     return m.auth == "free_key" and m.key_required and not os.environ.get(m.key_env or "")
@@ -46,6 +53,8 @@ def prune(
         s, d = r["source_id"], r["dataset_id"]
         key = f"{s}/{d}"
         eff = {r["redistribute"] or src.get(s)}
+        if is_upload(s, manifests.get(s)):
+            eff = {"upload"}  # never 'yes': always pruned
         if s in manifests:
             eff.add(effective_redistribute(manifests[s], d))
         has_data = (
@@ -77,6 +86,9 @@ def mirror_cmd(args: argparse.Namespace) -> int:
         except Exception as e:  # noqa: BLE001 - one broken connector must not stop the mirror
             print(f"{s}: cannot load: {e}", file=sys.stderr)
             rc = 1
+            continue
+        if is_upload(s, conn.manifest):
+            print(f"{s}: skip (user upload)")
             continue
         manifests[s] = conn.manifest
         if catalog is not None:

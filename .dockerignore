@@ -24,3 +24,5 @@ deploy
 hosted-data/gaps.sqlite
 *.sqlite-wal
 *.sqlite-shm
+hosted-data/user_connectors
+hosted-data/uploads
