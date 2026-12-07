@@ -1,0 +1,73 @@
+name: docker-kit
+# Builds the hosted Docker/nginx kit (deploy/hosted), starts it on a fixture catalog and smoke-tests
+# the nginx front. Nothing is pushed.
+on:
+  pull_request:
+    paths: ["deploy/**", "Dockerfile*", ".github/workflows/docker-kit.yml"]
+  push:
+    branches: [main]
+    paths: ["deploy/**", "Dockerfile*", ".github/workflows/docker-kit.yml"]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"  # weekly: catches base-image and dependency drift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: deploy/hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Fixture catalog
+        working-directory: .
+        run: |
+          uv sync --frozen
+          STATMESH_DATA_DIR="$PWD/deploy/hosted/data" STATMESH_DISABLE=sec_edgar \
+            uv run python -c "from statmesh.testing.fixture_catalog import build; build('deploy/hosted/data')"
+          chmod -R a+rwX deploy/hosted/data  # the containers run as uid 1000
+
+      - name: Env files
+        run: |
+          cp env.worker.example .env.worker
+          # nginx forwards Host as $host (no port), so the API needs exact names, not name:*
+          cat > .env.hosted <<'ENV'
+          STATMESH_SITE_URL=http://localhost:8080
+          STATMESH_ALLOWED_HOSTS=localhost,127.0.0.1,api:*
+          STATMESH_DISABLE=sec_edgar
+          STATMESH_DUCKDB_MEMORY=1GB
+          ENV
+
+      - name: Build and start (api, web, nginx; no worker, no upstream fetches)
+        run: docker compose --env-file .env.hosted -f compose.yml up -d --build --wait --wait-timeout 300 nginx
+
+      - name: Smoke test the nginx front
+        run: |
+          for path in /nginx-health /healthz /v1/healthz "/v1/search?q=gdp" /; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-delay 5 --retry-all-errors \
+              --max-time 30 "http://127.0.0.1:8080$path") || code=000
+            echo "$path -> $code"
+            [ "$code" = 200 ] || { echo "::error::$path returned $code"; exit 1; }
+          done
+          # hosted mode serves only redistribute: yes; the fixture catalog has yes-licensed GDP series
+          hits=$(curl -fsS --max-time 30 "http://127.0.0.1:8080/v1/search?q=gdp" | jq '.hits | length')
+          echo "search hits: $hits"
+          [ "$hits" -gt 0 ] || { echo "::error::/v1/search?q=gdp returned no hits"; exit 1; }
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --env-file .env.hosted -f compose.yml logs --no-color --tail 100
+
+      - name: Tear down
+        if: always()
+        run: docker compose --env-file .env.hosted -f compose.yml down -v --remove-orphans

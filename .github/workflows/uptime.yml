@@ -1,18 +1,39 @@
 name: uptime
-# Manual live check of the hosted web + API (scripts/smoke.sh).
-# A scheduled keep-warm run every 10 minutes is ~4,300 runs/month; each bills at least
-# 1 Actions minute, which would blow the free private-repo quota (2,000 min/month).
-# Enable the schedule only if the repo becomes public (free minutes) or use an external pinger.
+# Keep-warm ping of the Render API every 10 min (free tier sleeps after ~15 idle min), plus a manual
+# full live check (scripts/smoke.sh). Public repo, so the Actions minutes are free.
+# Best-effort: GitHub may delay or skip scheduled runs, so the API can still go cold occasionally.
 on:
   workflow_dispatch:
-  # schedule:
-  #   - cron: "*/10 * * * *"
+  schedule:
+    - cron: "*/10 * * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: uptime-${{ github.event_name }}  # a queued ping must not cancel a manual check
+  cancel-in-progress: false
+
 jobs:
+  ping:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping /healthz
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: |
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::notice::API_BASE_URL (repo variable) not set; nothing to ping"
+            exit 0
+          fi
+          # cold start can take ~60s: 90s per try, 3 tries
+          curl -fsS -o /dev/null --max-time 90 --retry 2 --retry-delay 5 --retry-all-errors \
+            "${API_BASE_URL%/}/healthz"
+
   check:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

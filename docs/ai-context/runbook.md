@@ -117,7 +117,7 @@ docker compose up -d                       # api :8000 and worker (not run here:
 docker compose --profile web up -d         # also the web UI on :3000
 ```
 
-Hosted mirror: `deploy/hosted/` and [../hosted-runbook.md](../hosted-runbook.md). Web on Vercel:
+Hosted mirror: `deploy/hosted/` and [../hosted-runbook.md](../hosted-runbook.md). CI (`docker-kit.yml`) builds the kit, runs it on a fixture catalog and smoke-tests nginx (`/v1/search?q=gdp`) on kit changes and weekly. `uptime.yml` keeps the Render API warm every 10 min (best-effort). Web on Vercel:
 [../vercel.md](../vercel.md).
 
 ## Release steps (owner approves each; an agent does not tag, push or publish unasked)

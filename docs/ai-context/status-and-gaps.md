@@ -12,7 +12,8 @@ sidebar, per-series `partial`, search changes) is in the tree and is listed unde
 - Web UI: home, search, series detail with Compare, sources, SQL workbench, chat, AI sidebar, share links.
 - Hosted-mirror deploy kit (`deploy/hosted/`), written and unit-tested, never run on a Docker daemon.
 - Benchmark: 200 questions on the fixture catalog. Main score 0.895 on all four metrics (threshold
-  0.80; Population topic 0.909). Blind hold-out `evals/holdout2.yaml`: recall@5 0.667, answerable 0.500,
+  0.80; Population topic 0.909). Newest blind hold-out `evals/holdout3.yaml` (2026-12-07, 40 questions):
+  recall@5 0.725, answerable 0.575 — the current honest number. Older blind hold-out `evals/holdout2.yaml`: recall@5 0.667, answerable 0.500,
   cited 0.533, answer rate 0.500. The honest blind score is the 0.50. The older `evals/holdout.yaml`
   (0.867) was seen during tuning. `evals/results/results.json` and `REPORT.md` may be older than the
   last code change: re-run `uv run statmesh bench` and read the number it prints.

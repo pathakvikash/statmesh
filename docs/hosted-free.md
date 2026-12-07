@@ -40,7 +40,7 @@ On a PRIVATE repo, GitHub Free gives about 2000 Actions minutes per month (check
 
 ## Cold starts
 
-Render's free service sleeps after 15 idle minutes (unverified, check at sign-up). The next request waits about a minute while it wakes (also unverified), and the web app may show "Cannot reach the statmesh API" until it answers; a reload works. Do not add a keep-warm pinger (it burns the free hours and Actions minutes). Deploys by digest from a workflow run restart the service, which is also a cold start.
+Render's free service sleeps after 15 idle minutes (unverified, check at sign-up). The next request waits about a minute while it wakes (also unverified), and the web app may show "Cannot reach the statmesh API" until it answers; a reload works. `.github/workflows/uptime.yml` pings `$API_BASE_URL/healthz` every 10 minutes to keep the service warm (public repo, so the minutes are free). Kept awake, the service uses about 744 of Render's 750 free instance hours a month (per workspace; check at sign-up), so a second free Render service would run out; set the `API_BASE_URL` repo variable to turn the ping on, unset it to stop. It is best-effort: GitHub may delay or skip scheduled runs, so a cold start can still happen. A failed ping just fails the run; no issue is opened. Deploys by digest from a workflow run restart the service, which is also a cold start.
 
 ## What degrades gracefully
 
