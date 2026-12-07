@@ -1,0 +1,47 @@
+# Blind hold-out set 3 (40 questions), written 2026-12-07 without reading any search code, search output or
+# prior bench results. Wording is new: not copied from benchmark.yaml, holdout.yaml or holdout2.yaml. Expected keys
+# were read from the fixture catalog (series list + observation data: which series, geos and periods have values),
+# never from search output. Each has a non-null value for `geo` inside [start, end].
+# Score with: statmesh bench --questions evals/holdout3.yaml --no-write
+# Never edit expected keys to raise the score, and do not tune search on these questions.
+
+- {id: y01, q: "How fast is Indian factory and mining output growing month to month?", source: mospi, topic: Industrial, expected: ["mospi:iip_monthly:growth_rate"], geo: IND, start: 2025-01-01, end: 2025-12-31}
+- {id: y02, q: "how much have wholesale prices moved in India lately", source: mospi, topic: Prices, expected: ["mospi:wpi:index"], geo: IND, start: 2025-01-01, end: 2025-12-31}
+- {id: y03, q: "average monthly spend per person in Indian households", source: mospi, topic: Consumption, expected: ["mospi:hces:mpce"], geo: IND, start: 2023-01-01, end: 2024-12-31}
+- {id: y04, q: "minutes a day Indians spend on unpaid care and chores, time use survey", source: mospi, topic: Labour, expected: ["mospi:tus:min_person_major"], geo: IND, start: 2024-01-01, end: 2024-12-31}
+- {id: y05, q: "rupee per dollar average rate for calendar 2024", source: mospi, topic: Economy, expected: ["mospi:rbi_fx_annual:value"], geo: IND, start: 2024-01-01, end: 2024-12-31}
+- {id: y06, q: "India GDP at current prices, financial year", source: mospi, topic: Economy, expected: ["mospi:nas_annual:gdp_current"], geo: IND, start: 2023-01-01, end: 2024-12-31}
+- {id: y07, q: "Andhra Pradesh state domestic product at current prices", source: mospi, topic: Economy, expected: ["mospi:nas_state_annual:gsdp_current"], geo: IN-AP, start: 2023-01-01, end: 2024-12-31}
+- {id: y08, q: "how much rain did India get overall", source: mospi, topic: Environment, expected: ["mospi:envstats:rainfall"], geo: IND, start: 2023-01-01, end: 2024-12-31}
+- {id: y09, q: "average number of children per woman in India", source: mospi, topic: Health, expected: ["mospi:gender_stats:tfr"], geo: IND, start: 2019-01-01, end: 2019-12-31}
+- {id: y10, q: "India energy supply in kilotonnes of oil equivalent", source: mospi, topic: Energy, expected: ["mospi:energy_supply:ktoe"], geo: IND, start: 2023-01-01, end: 2024-12-31}
+- {id: y11, q: "inflation faced by rural labourers in Andhra Pradesh", source: mospi, topic: Prices, expected: ["mospi:cpialrl:general_inflation_rl"], geo: IN-AP, start: 2025-01-01, end: 2025-12-31}
+- {id: y12, q: "jobless rate in Indian cities, quarterly bulletin", source: mospi, topic: Labour, expected: ["mospi:plfs_quarterly:ur"], geo: IND, start: 2025-01-01, end: 2025-12-31}
+- {id: y13, q: "value added by registered factories in India, ASI", source: mospi, topic: Industrial, expected: ["mospi:asi:gva"], geo: IND, start: 2022-01-01, end: 2023-12-31}
+- {id: y14, q: "India balance of payments figures from RBI", source: mospi, topic: Trade, expected: ["mospi:rbi_bop:value"], geo: IND, start: 2024-01-01, end: 2025-12-31}
+- {id: y15, q: "India's merchandise trade by partner country group in rupees", source: mospi, topic: Trade, expected: ["mospi:rbi_trade_inr:value"], geo: IND, start: 2024-01-01, end: 2025-12-31}
+- {id: y16, q: "domestic overnight trips taken by Indians, NSS tourism round", source: mospi, topic: Tourism, expected: ["mospi:nss72t_tourism:overnight_trips"], geo: IND, start: 2014-01-01, end: 2015-12-31}
+- {id: y17, q: "deaths from outdoor air pollution in India", source: who_gho, topic: Health, expected: ["who_gho:gho:AIR_41"], geo: IND, start: 2021-01-01, end: 2021-12-31}
+- {id: y18, q: "reported cholera cases in Nigeria", source: who_gho, topic: Health, expected: ["who_gho:gho:CHOLERA_0000000001"], geo: NGA, start: 2015-01-01, end: 2016-12-31}
+- {id: y19, q: "how many newborn babies died in Norway", source: who_gho, topic: Health, expected: ["who_gho:gho:CM_03"], geo: NOR, start: 2015-01-01, end: 2022-12-31}
+- {id: y20, q: "MRI machines per million people in South Africa", source: who_gho, topic: Health, expected: ["who_gho:gho:DEVICES08"], geo: ZAF, start: 2021-01-01, end: 2021-12-31}
+- {id: y21, q: "teenage birth rate South Africa", source: who_gho, topic: Health, expected: ["who_gho:gho:asfr1"], geo: ZAF, start: 2015-01-01, end: 2018-12-31}
+- {id: y22, q: "share of blood infections that are drug-resistant MRSA, South Africa", source: who_gho, topic: Health, expected: ["who_gho:gho:AMR_INFECT_MRSA"], geo: ZAF, start: 2016-01-01, end: 2022-12-31}
+- {id: y23, q: "Nigerian children subjected to violent discipline at home", source: who_gho, topic: Health, expected: ["who_gho:gho:CHILDVIOL"], geo: NGA, start: 2021-01-01, end: 2021-12-31}
+- {id: y24, q: "Indians whose medical bills eat over a quarter of household budget", source: who_gho, topic: Health, expected: ["who_gho:gho:FINPROTECTION_CATA_TOT_25_POP"], geo: IND, start: 2017-01-01, end: 2017-12-31}
+- {id: y25, q: "average systolic blood pressure in Brazil", source: who_gho, topic: Health, expected: ["who_gho:gho:BP_06"], geo: BRA, start: 2015-01-01, end: 2015-12-31}
+- {id: y26, q: "services trade as a share of GDP in Vietnam", source: worldbank, topic: Trade, expected: ["worldbank:WDI:BG.GSR.NFSV.GD.ZS"], geo: VNM, start: 2015-01-01, end: 2022-12-31}
+- {id: y27, q: "snake bite death rate India", source: owid, topic: Health, expected: ["owid:grapher:death-rate-from-snakebite-envenoming"], geo: IND, start: 2019-01-01, end: 2019-12-31}
+- {id: y28, q: "road crash fatalities per 100,000 people in India", source: owid, topic: Health, expected: ["owid:grapher:death-rate-road-traffic-injuries"], geo: IND, start: 2000-01-01, end: 2019-12-31}
+- {id: y29, q: "money Indian migrants send home from abroad", source: worldbank, topic: Trade, expected: ["worldbank:WDI:BX.TRF.PWKR.CD.DT"], geo: IND, start: 2015-01-01, end: 2022-12-31}
+- {id: y30, q: "how big is the American balance on goods, services and income with the world", source: worldbank, topic: Trade, expected: ["worldbank:WDI:BN.CAB.XOKA.CD"], geo: USA, start: 2015-01-01, end: 2022-12-31}
+- {id: y31, q: "Vietnam stock market turnover relative to GDP", source: worldbank, topic: Finance, expected: ["worldbank:WDI:CM.MKT.TRAD.GD.ZS"], geo: VNM, start: 2015-01-01, end: 2022-12-31}
+- {id: y32, q: "how much foreign debt does Bangladesh owe", source: worldbank, topic: Finance, expected: ["worldbank:WDI:DT.DOD.DECT.CD"], geo: BGD, start: 2015-01-01, end: 2022-12-31}
+- {id: y33, q: "share of Indian farmland that is irrigated", source: worldbank, topic: Agriculture, expected: ["worldbank:WDI:AG.LND.IRIG.AG.ZS"], geo: IND, start: 2015-01-01, end: 2022-12-31}
+- {id: y34, q: "foreign investment flowing into Nigeria", source: worldbank, topic: Finance, expected: ["worldbank:WDI:BX.KLT.DINV.CD.WD"], geo: NGA, start: 2015-01-01, end: 2022-12-31}
+- {id: y35, q: "yearly price rises in Argentina", source: imf, topic: Prices, expected: ["imf:CPI:CPI._T.YOY_PCH_PA_PT"], geo: ARG, start: 2022-01-01, end: 2023-12-31}
+- {id: y36, q: "what is the Bank of Japan's policy interest rate", source: bis, topic: Economy, expected: ["bis:WS_CBPOL:VALUE"], geo: JPN, start: 2022-01-01, end: 2024-12-31}
+- {id: y37, q: "ECB deposit facility rate for the euro area", source: ecb, topic: Economy, expected: ["ecb:FM:DFR"], geo: region:EMU, start: 2024-01-01, end: 2024-12-31}
+- {id: y38, q: "median household income in Alabama", source: census, topic: Income, expected: ["census:acs5:B19013_001E"], geo: US-AL, start: 2019-01-01, end: 2023-12-31}
+- {id: y39, q: "total electricity generated across the United States", source: eia, topic: Energy, expected: ["eia:electricity_generation:generation_ALL"], geo: USA, start: 2024-01-01, end: 2024-12-31}
+- {id: y40, q: "Vietnam joblessness by sex and age, ILO", source: ilostat, topic: Labour, expected: ["ilostat:DF_UNE_DEAP_SEX_AGE_RT:UNE_DEAP_RT"], geo: VNM, start: 2018-01-01, end: 2022-12-31}
